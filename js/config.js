@@ -19,6 +19,9 @@ export const COST_PROFILES = {
   commodity: { commission_pct: 0.01, slippage_pct: 0.01, label: 'Futuros materias primas' },
   index: { commission_pct: 0.01, slippage_pct: 0.01, label: 'Índices (CFD/futuro)' },
   stock: { commission_pct: 0.01, slippage_pct: 0.02, label: 'Acciones' },
+  // Se aplica en modo de cuenta «Invest»: 0 % de comisión + 0.15 % de cambio de divisa por lado
+  // (cuenta en EUR operando acciones en USD). Si tu cuenta y el activo usan la misma divisa, pon 0.
+  t212_invest: { commission_pct: 0.15, slippage_pct: 0.02, label: 'Trading 212 Invest · 0 % comisión + 0.15 % divisa' },
 };
 
 // Días de cotización por año para anualizar el Sharpe

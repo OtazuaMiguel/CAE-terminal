@@ -18,7 +18,10 @@ export const SERIES = ['atr', 'atr_pct', 'atr_rank', 'vol_extrem', 'atr_ratio', 
   'htf_state', 'htf_bull', 'htf_bear', 'htf_ema', 'last_ph', 'last_pl', 'bos_up', 'bos_dn', 'sweep_low',
   'sweep_high', 'mr_sweep_low', 'mr_sweep_high', 'bull_struct', 'bear_struct', 'fvg_up', 'fvg_dn', 'mz', 'zp',
   'sqz_on', 'rvol', 'vol_avail', 'clv', 'score_tl', 'score_ts', 'score_ml', 'score_ms', 'score_long',
-  'score_short', 'sig_tl', 'sig_ts', 'sig_ml', 'sig_ms', 'long_sig', 'short_sig', 'dist_l', 'dist_s', 'max_pts'];
+  'score_short', 'sig_tl', 'sig_ts', 'sig_ml', 'sig_ms', 'long_sig', 'short_sig', 'dist_l', 'dist_s', 'max_pts',
+  'sess_ok', 'wick_l', 'wick_s', 'spread_bad', 'thr_long', 'thr_short'];
+// Usan log/exp de la librería matemática: tolerancia relativa ≤ 1e-12 (lo que depende de ellas es exacto)
+export const TOL_SERIES = ['spread_est'];
 
 /** SHA-256 de un vector como float64 little-endian (NaN canónico, −0 → +0). */
 export async function h64(arr) {
@@ -63,6 +66,16 @@ export function caseData(fx) {
   if (fx.scale) { d = { ...d }; for (const k of ['o', 'h', 'l', 'c']) d[k] = d[k].map((x) => x * fx.scale); }
   if (fx.floor10) { d = { ...d }; for (const k of ['o', 'h', 'l', 'c']) d[k] = d[k].map((x) => Math.floor(x / 10) * 10); }
   if (fx.no_volume) d = { ...d, v: new Float64Array(d.t.length) };
+  if (fx.sessions) {                        // mercado con horario: lunes-viernes, 13:00-20:59 UTC
+    const keep = [];
+    for (let i = 0; i < d.t.length; i++) {
+      const day = Math.floor(d.t[i] / 86400), hour = Math.floor((d.t[i] % 86400) / 3600);
+      const wd = (day + 3) % 7;              // lunes = 0
+      if (wd < 5 && hour >= 13 && hour <= 20) keep.push(i);
+    }
+    const pick = (a) => Float64Array.from(keep, (i) => a[i]);
+    d = { t: pick(d.t), o: pick(d.o), h: pick(d.h), l: pick(d.l), c: pick(d.c), v: pick(d.v) };
+  }
   return d;
 }
 
@@ -86,6 +99,7 @@ export function runCase(fx) {
   const hud = hudSnapshot(data, S, sim, p, htf);
   const series = {};
   for (const k of SERIES) series[k] = S[k];
+  for (const k of TOL_SERIES) series[k] = S[k];
   for (const g of ['pillars_long', 'pillars_short', 'pillars_mr_long', 'pillars_mr_short']) {
     for (const [k, v] of Object.entries(S[g])) series[`${g}.${k}`] = v;
   }
@@ -144,8 +158,8 @@ export async function runParity(fixture, log, fullSeries = null) {
       if ((await h64(js.dataCols[k])) !== h) problems.push(`velas de entrada · columna ${k} distinta (remuestreo/decodificación)`);
     }
     let seriesOk = 0;
-    const seriesNames = Object.keys(fx.series_hash);
-    for (const k of seriesNames) {
+    const seriesNames = [...Object.keys(fx.series_hash), ...Object.keys(fx.series_tol || {})];
+    for (const k of Object.keys(fx.series_hash)) {
       const hj = await h64(js.series[k]);
       if (hj === fx.series_hash[k]) { seriesOk++; continue; }
       let detail = '';
@@ -160,13 +174,26 @@ export async function runParity(fixture, log, fullSeries = null) {
       }
       problems.push(`serie ${k} distinta${detail}`);
     }
+    for (const [k, spec] of Object.entries(fx.series_tol || {})) {
+      const arr = js.series[k];
+      let bad = -1;
+      spec.values.forEach((b, j) => {
+        if (bad >= 0) return;
+        const a = arr[j * spec.stride];
+        const bb = b === null ? NaN : b;
+        const ok = (a !== a && bb !== bb) || a === bb || Math.abs(a - bb) <= 1e-12 * Math.max(Math.abs(a), Math.abs(bb));
+        if (!ok) bad = j * spec.stride;
+      });
+      if (bad >= 0) problems.push(`serie ${k} fuera de tolerancia en la vela ${bad}`);
+      else seriesOk++;
+    }
     for (const k of ['trades', 'events', 'open_trade', 'final_cash', 'stats', 'equity_stats', 'split', 'breakdown', 'verdict', 'hud', 'monte_carlo']) {
       const d = diff(js[k], fx[k], k);
       if (d.length) problems.push(...d.slice(0, 5));
     }
     const ok = problems.length === 0;
     if (!ok) failures++;
-    log(`${ok ? '✓' : '✗'} ${fx.name} · ${fx.bars} velas · ${fx.trades.length} operaciones · ${seriesOk}/${seriesNames.length} series idénticas bit a bit · ${ms} ms — ${fx.desc}`, ok);
+    log(`${ok ? '✓' : '✗'} ${fx.name} · ${fx.bars} velas · ${fx.trades.length} operaciones · ${seriesOk}/${seriesNames.length} series idénticas (bit a bit; ${Object.keys(fx.series_tol || {}).length} con tolerancia 1e-12) · ${ms} ms — ${fx.desc}`, ok);
     for (const pr of problems.slice(0, 12)) log(`    ${pr}`, false);
   }
   return failures;
@@ -180,32 +207,44 @@ export function runNoRepaint(log) {
   const full = demoBase();
   const n = full.t.length;
   const keys = ['regime', 'score_long', 'score_short', 'long_sig', 'short_sig', 'kama', 'htf_state', 'htf_ema', 'dist_l', 'dist_s',
-    'adx', 'atr_rank', 'mz', 'zp', 'rvol', 'last_ph', 'last_pl', 'atr', 'sqz_on', 'clv'];
-  const p = makeParams({});
-  const Sfull = computeSignals(full, p, '4H');
-  const simFull = simulate(full, Sfull, p, 0.05, 0.02);
+    'adx', 'atr_rank', 'mz', 'zp', 'rvol', 'last_ph', 'last_pl', 'atr', 'sqz_on', 'clv',
+    'sess_ok', 'wick_l', 'wick_s', 'spread_est', 'spread_bad', 'thr_long', 'thr_short'];
+  const configs = [
+    ['parámetros por defecto', {}],
+    ['TODAS las mejoras activadas (híbrido + trailing ATR, sesiones, mechas, spread, umbral adaptativo)', {
+      exit_mode: 'Híbrido (TP1 + trailing ATR)', sess_block: '21-23', sess_skip_open: 1, wick_max: 0.6, spread_max: 0.3,
+      thr_adapt: true, min_score: 60,
+    }],
+    ['Invest solo largos + trailing ATR sin TP', { account_mode: 'Invest (solo largos, sin apalancamiento)', exit_mode: 'Trailing ATR (sin TP)', trail_act_r: 1.0, thr_adapt: true, min_score: 60 }],
+  ];
   // Cortes: final, mitad de un bloque de 4 horas, justo tras el cierre de un bloque, y varios más
   const cuts = [n - 1, n - 2, n - 3, n - 5, n - 97, n - 1000, n - 4321, Math.floor(n / 2) + 1, 3000];
   let failures = 0;
-  for (const cut of cuts) {
-    const part = sliceCandles(full, 0, cut);
-    const S = computeSignals(part, p, '4H');
-    const bad = [];
-    for (const k of keys) {
-      const a = S[k], b = Sfull[k];
-      for (let i = 0; i < cut; i++) {
-        const x = Number(a[i]), y = Number(b[i]);
-        if (!(x === y || (x !== x && y !== y))) { bad.push(`${k}[${i}]`); break; }
+  for (const [label, params] of configs) {
+    const p = makeParams(params);
+    const Sfull = computeSignals(full, p, '4H');
+    const simFull = simulate(full, Sfull, p, 0.05, 0.02);
+    log(`· ${label}`, true);
+    for (const cut of cuts) {
+      const part = sliceCandles(full, 0, cut);
+      const S = computeSignals(part, p, '4H');
+      const bad = [];
+      for (const k of keys) {
+        const a = S[k], b = Sfull[k];
+        for (let i = 0; i < cut; i++) {
+          const x = Number(a[i]), y = Number(b[i]);
+          if (!(x === y || (x !== x && y !== y))) { bad.push(`${k}[${i}]`); break; }
+        }
       }
+      const sim = simulate(part, S, p, 0.05, 0.02);
+      const closedBefore = simFull.trades.filter((t) => t.exit_bar < cut);
+      const d = diff(sim.trades.slice(0, closedBefore.length), norm(closedBefore), 'trades');
+      if (d.length) bad.push(...d.slice(0, 3));
+      const ok = bad.length === 0;
+      if (!ok) failures++;
+      log(`${ok ? '✓' : '✗'} corte en la vela ${cut} de ${n}: ${keys.length} series y ${closedBefore.length} operaciones cerradas idénticas al cálculo completo`, ok);
+      for (const b of bad) log(`    repinta: ${b}`, false);
     }
-    const sim = simulate(part, S, p, 0.05, 0.02);
-    const closedBefore = simFull.trades.filter((t) => t.exit_bar < cut);
-    const d = diff(sim.trades.slice(0, closedBefore.length), norm(closedBefore), 'trades');
-    if (d.length) bad.push(...d.slice(0, 3));
-    const ok = bad.length === 0;
-    if (!ok) failures++;
-    log(`${ok ? '✓' : '✗'} corte en la vela ${cut} de ${n}: ${keys.length} series y ${closedBefore.length} operaciones cerradas idénticas al cálculo completo`, ok);
-    for (const b of bad) log(`    repinta: ${b}`, false);
   }
   return failures;
 }

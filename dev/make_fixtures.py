@@ -102,7 +102,11 @@ SERIES = ["atr", "atr_pct", "atr_rank", "vol_extrem", "atr_ratio", "adx", "er", 
           "htf_state", "htf_bull", "htf_bear", "htf_ema", "last_ph", "last_pl", "bos_up", "bos_dn", "sweep_low",
           "sweep_high", "mr_sweep_low", "mr_sweep_high", "bull_struct", "bear_struct", "fvg_up", "fvg_dn", "mz", "zp",
           "sqz_on", "rvol", "vol_avail", "clv", "score_tl", "score_ts", "score_ml", "score_ms", "score_long",
-          "score_short", "sig_tl", "sig_ts", "sig_ml", "sig_ms", "long_sig", "short_sig", "dist_l", "dist_s", "max_pts"]
+          "score_short", "sig_tl", "sig_ts", "sig_ml", "sig_ms", "long_sig", "short_sig", "dist_l", "dist_s", "max_pts",
+          "sess_ok", "wick_l", "wick_s", "spread_bad", "thr_long", "thr_short"]
+# Series que usan log/exp de la librería matemática (glibc ≠ V8 en el último bit): se comparan
+# con tolerancia relativa ≤ 1e-12 sobre ~1500 muestras. Todo lo que depende de ellas es exacto.
+TOL_SERIES = ["spread_est"]
 
 
 def run_case(case: dict, base: pd.DataFrame, full_dir: Path | None) -> dict:
@@ -120,6 +124,9 @@ def run_case(case: dict, base: pd.DataFrame, full_dir: Path | None) -> dict:
     if case.get("no_volume"):
         df = df.copy()
         df["volume"] = 0.0
+    if case.get("sessions"):                   # mercado con horario: lunes-viernes, 13:00-20:59 UTC
+        keep = (df.index.dayofweek < 5) & (df.index.hour >= 13) & (df.index.hour <= 20)
+        df = df[keep]
     p = E.Params.from_dict(case["params"])
     comm, slip = COSTS[case["cls"]]
     htf = HTF[case["tf"]]
@@ -157,9 +164,13 @@ def run_case(case: dict, base: pd.DataFrame, full_dir: Path | None) -> dict:
     return clean({
         "name": case["name"], "desc": case["desc"], "tf": case["tf"], "cls": case["cls"], "params": case["params"],
         "last": case.get("last"), "scale": case.get("scale"), "no_volume": case.get("no_volume", False), "floor10": case.get("floor10", False),
+        "sessions": case.get("sessions", False),
         "oos": case.get("oos", 30.0), "bars": len(df),
         "data_hash": {k: h64(v) for k, v in data_cols.items()},
         "series_hash": {k: h64(v) for k, v in series.items()},
+        "series_tol": {k: {"stride": max(1, len(df) // 1500),
+                           "values": [None if x != x else float(x) for x in np.asarray(S[k], float)[::max(1, len(df) // 1500)]]}
+                       for k in TOL_SERIES},
         "trades": trades, "events": sim["events"], "open_trade": sim["open_trade"], "final_cash": sim["final_cash"],
         "stats": stats, "equity_stats": eqs, "split": split, "breakdown": brk, "verdict": checks,
         "hud": hud, "monte_carlo": mc, "mc_sims": MC_SIMS,
@@ -181,6 +192,21 @@ CASES = [
     {"name": "E_1H_precio_bajo_cortos", "desc": "Últimas 6000 velas 1H escaladas a ~1.0 (tick 1e-5) · solo cortos · costes acciones",
      "tf": "1H", "cls": "stock", "last": 6000, "scale": 1 / 30000,
      "params": {"direction": "Solo cortos", "min_score": 60, "vol_block": False, "use_sweep": False}},
+ {"name": "G_1H_sesiones_invest_hibrido",
+     "desc": "Mercado con horario (L-V 13-21 UTC) · Invest solo largos · salida híbrida · sesión/hora/mecha · umbral adaptativo",
+     "tf": "1H", "cls": "stock", "sessions": True,
+     "params": {"account_mode": "Invest (solo largos, sin apalancamiento)", "exit_mode": "Híbrido (TP1 + trailing ATR)",
+                "sess_skip_open": 1, "sess_block": "20", "wick_max": 0.6, "thr_adapt": True, "min_score": 60, "max_lev": 3.0}},
+    {"name": "H_4H_trailing_spread",
+     "desc": "Demo 4H · trailing ATR sin TP (activación 1R, 2.5 ATR) · penalización por spread implícito · umbral adaptativo",
+     "tf": "4H", "cls": "crypto",
+     "params": {"exit_mode": "Trailing ATR (sin TP)", "trail_act_r": 1.0, "trail_atr": 2.5, "spread_max": 0.12,
+                "thr_adapt": True, "thr_vol_rank": 70.0, "min_score": 60, "pen_pts": 15}},
+    {"name": "I_1D_hibrido_sin_be",
+     "desc": "Demo diario · salida híbrida sin BE · HTF solo puntuación · umbral adaptativo · mechas · costes forex",
+     "tf": "1D", "cls": "forex",
+     "params": {"exit_mode": "Híbrido (TP1 + trailing ATR)", "be": False, "htf_mode": "Solo puntuación", "thr_adapt": True,
+                "thr_htf_adj": 10, "wick_max": 0.8, "min_score": 55, "trail_act_r": 2.0}},
  {"name": "F_1H_empates", "desc": "Últimas 8000 velas 1H con precios en múltiplos de 10 (empates exactos en pivotes, rangos y cruces)",
      "tf": "1H", "cls": "crypto", "last": 8000, "floor10": True, "params": {"min_score": 60}},
 ]

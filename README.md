@@ -1,8 +1,9 @@
 # CAE Terminal · Confluence Alpha Engine (versión web estática)
 
 Plataforma todo-en-uno que funciona **entera en tu navegador**: datos históricos → motor CAE
-(6 pilares, sin repintado) → backtest con costes → validación estadística y Monte Carlo →
-gráficos interactivos con TradingView Lightweight Charts™.
+(6 pilares, sin repintado) → backtest con costes → validación estadística, Monte Carlo y
+**Walk-Forward** → **escáner multi-activo** → **ejecución en Trading 212** (simulación local, Demo
+y Real) → gráficos interactivos con TradingView Lightweight Charts™.
 
 Sin Python, sin servidores y sin instalar nada. Se aloja gratis en GitHub Pages.
 
@@ -32,9 +33,174 @@ al instante incluso sin Internet.
 3. **Pestaña Backtest y Validación:** métricas, curva de capital frente a comprar y mantener,
    drawdown, veredicto del protocolo, Monte Carlo, in-sample/out-of-sample, desglose y lista de
    operaciones (clic en una fila → el gráfico salta a ella).
-4. **⚙ Parámetros:** dirección, setups, umbral, gestión de riesgo, costes, validación y **fuentes de datos**.
-   Los valores por defecto son los del indicador original. Cambiarlos para mejorar el backtest es sobreajuste.
-5. **📂 Subir CSV:** analiza tu propio archivo (o arrástralo a la ventana).
+   Además: **excursión MAE/MFE**, **comparación de salidas** con las mismas señales y
+   **Walk-Forward Analysis** bajo demanda (ver abajo).
+4. **Pestaña Escáner:** aplica el motor a tu lista de seguimiento (1H · 4H · 1D), la ordena por
+   puntuación de confluencia o por cercanía al umbral y marca qué activos acaban de dar señal o están
+   «armados». Clic en una fila → su gráfico; botón «Operar» → ticket de orden.
+5. **Pestaña Ejecución T212:** conexión con Trading 212, modos manual / semi-automático / piloto,
+   límites de seguridad, **kill switch**, saldo, posiciones, órdenes y registro de errores.
+6. **⚙ Parámetros:** dirección, setups, umbral, **modo de cuenta**, **gestión de la salida**,
+   **filtros de microestructura**, **umbral adaptativo**, riesgo, costes, validación y fuentes de datos.
+   Los valores por defecto son los del indicador original y dejan **desactivadas** todas las mejoras
+   nuevas. Cambiarlos para mejorar el backtest es sobreajuste.
+7. **📂 Subir CSV:** analiza tu propio archivo (o arrástralo a la ventana).
+
+## Novedades de la versión 3 (y cómo no engañarte con ellas)
+
+Todas respetan la regla de **cero repintado**: se calculan solo con velas cerradas y están cubiertas
+por las pruebas de paridad (Python ↔ JavaScript) y de historial truncado.
+
+| Mejora | Qué hace | Parámetros (⚙) |
+|---|---|---|
+| **Modo de cuenta** | *CFD (largos y cortos)* = el comportamiento original. *Invest (solo largos)* = lo que permite Trading 212 por API: sin cortos, apalancamiento 1x, 0 % de comisión + 0,15 % de cambio de divisa. El backtest, el escáner y el ejecutor lo respetan. | Modo de cuenta |
+| **Trailing ATR (Chandelier)** | A partir de +1,5R, el stop sigue al máximo desde la entrada − 3 × ATR (valores editables). Solo se mueve a favor y usa la vela anterior: sin mirar el futuro. *Híbrido* = TP1 parcial + trailing para el resto; *Trailing* = sin TP. | Gestión de la salida · activación (R) · distancia (× ATR) |
+| **MAE / MFE** | Para cada operación, cuánto fue en contra y a favor antes de cerrarse (en R). Gráfico de dispersión, percentiles y notas: ¿el stop es holgado?, ¿cuántas perdedoras llegaron a +1R?, ¿el breakeven tras TP1 corta ganadoras? | — (pestaña Backtest) |
+| **Comparación de salidas** | Mismas señales con 4 gestiones: clásico + BE, clásico sin BE, híbrido y trailing. Responde «¿TP1 1/3 + breakeven estrangula a las ganadoras?» con datos. **In-sample**: no elijas la mejor fila sin pasar por el Walk-Forward. | — |
+| **Filtro de sesión** | Ignora las N primeras velas tras cada hueco de sesión (aperturas, lunes) y las horas UTC que indiques (horas muertas). | Saltar velas tras la apertura · Horas UTC sin operar |
+| **Mecha y spread** | Si la vela de la señal tiene una mecha de rechazo en contra > X × ATR, o el **spread implícito** (estimador de Corwin-Schultz con máximos y mínimos de 2 velas, promediado) > Y × ATR, se suman puntos al umbral. El estimador está sesgado al alza por la volatilidad: orientativo 0,35 × ATR. | Mecha máx. · Spread máx. · Penalización |
+| **Umbral adaptativo** | Sube el umbral cuando el ATR está en su percentil alto y lo baja/sube si la tendencia superior (HTF) acompaña o va en contra. El gráfico de puntuación dibuja el **umbral efectivo** vela a vela. | Umbral adaptativo · percentil · puntos · ajuste HTF |
+| **Walk-Forward** | Ver la sección siguiente. | Pestaña Backtest |
+
+### Walk-Forward Analysis
+
+Divide el histórico en ventanas: en cada **entrenamiento** prueba ~30 combinaciones pequeñas
+(umbral ± 5 y ± 10, las 3 salidas, umbral adaptativo sí/no), elige la de mejor **SQN** con un mínimo
+de operaciones y la aplica a la ventana de **prueba** siguiente, que no ha visto. Solo cuenta lo que
+pasa en las ventanas de prueba, concatenadas.
+
+- Sin fuga: para elegir solo se usan operaciones que **entran y salen** dentro del entrenamiento
+  (hay una prueba automática que altera el futuro y comprueba que la elección no cambia).
+- Se compara siempre con **tus parámetros fijos** en las mismas ventanas. Si re-optimizar no mejora
+  fuera de muestra, la optimización no aporta nada.
+- Informe: expectativa y PF fuera de muestra, **eficiencia Walk-Forward** (R por vela OOS ÷ IS),
+  % de ventanas positivas, curva OOS frente a la de los parámetros fijos y un **mapa de
+  estabilidad** (meseta = robusto; pico aislado = probable ruido).
+- La rejilla es deliberadamente pequeña: cuantas más combinaciones, más fácil es elegir ruido.
+
+## Trading 212: ejecución desde CAE
+
+### Qué permite (y qué no) la API de Trading 212
+
+- Solo cuentas **Invest** y **Stocks ISA**: acciones y ETF, **solo largos, sin apalancamiento**.
+  Los **CFD no se pueden operar por API**. Por eso el ejecutor fuerza el modo de cuenta *Invest*.
+- **Demo** (`https://demo.trading212.com/api/v0`) acepta órdenes a mercado, límite y **stop**.
+  **Real** (`https://live.trading212.com/api/v0`) **solo acepta órdenes a mercado**. En Real, CAE
+  vigila el stop él mismo (**stop virtual**): consulta el precio cada ~30 s y vende a mercado si se
+  cruza. Solo funciona **con la pestaña abierta y el ordenador encendido**. Pon además un stop manual
+  en la app de Trading 212.
+- La API **no es idempotente**: repetir una petición puede duplicar la orden. CAE nunca reintenta
+  una orden, registra cada señal enviada y consume el ticket antes de enviarlo.
+- Límites de peticiones por endpoint (por ejemplo, órdenes pendientes 1 cada 5 s). CAE los respeta.
+- La API **no admite llamadas desde una web** (CORS). Por eso todo pasa por tu Cloudflare Worker.
+
+### Cómo trabaja el ejecutor («espejo del modelo»)
+
+En cada vela cerrada vuelve a ejecutar **el mismo motor y la misma simulación que el backtest**
+para cada posición abierta por CAE, con los parámetros con los que se abrió. Si el modelo dice que
+TP1 o TP2 se han cobrado, vende la parte correspondiente; si el stop ha subido (breakeven o
+trailing), mueve el stop; si el modelo cerró la operación (TP3, trailing, invalidación, stop
+temporal), cierra. Diferencia honesta con el backtest: lo que el backtest llena **dentro** de la
+vela al precio exacto, aquí se ejecuta a mercado **al cierre**, con deslizamiento.
+
+- **Manual:** solo el ticket de orden (desde el escáner o el gráfico). Si no hay señal del modelo
+  en la última vela, la entrada es *manual*: CAE coloca el stop pero no la gestiona como el backtest.
+- **Semi-automático:** CAE vigila la lista y te pide **confirmar cada señal con un clic**
+  (caduca a las 2 velas). Notificación del navegador si la permites.
+- **Piloto automático:** envía las señales solo. En Real exige además **«Armar LIVE»** escribiendo
+  `OPERAR EN REAL` (se desarma al recargar la página).
+- **Límites:** riesgo por operación, tamaño máximo por posición, entradas por día, posiciones
+  abiertas y tipo de cambio manual. El tamaño se calcula con el riesgo, el tope de tamaño, el
+  efectivo libre (98 %) y la cantidad mínima del instrumento.
+- **Kill switch:** detiene al instante toda ejecución automática, descarta señales pendientes y
+  **cancela todas las órdenes pendientes** de la cuenta. La variante con cierre además vende a
+  mercado las posiciones abiertas por CAE. «Reanudar» vuelve a modo manual.
+- **Mapeo de tickers automático:** `AAPL` → `AAPL_US_EQ` con la lista de instrumentos de
+  `/equity/metadata/instruments` (caché de 24 h). Sufijos de Yahoo como `SAN.MC` o `VOD.L` se
+  buscan por nombre corto y divisa. Siempre puedes escribir el ticker exacto en el ticket y CAE lo
+  recuerda.
+
+### Seguridad de tus claves
+
+Tus claves de Trading 212 **nunca** están en el código ni en el repositorio (que es público). Hay dos
+formas de dárselas a CAE:
+
+1. **Recomendada: como secretos del Worker.** Las claves viven cifradas en Cloudflare y jamás
+   llegan al navegador. El Worker exige además tu `ACCESS_TOKEN` (una contraseña que inventas) en
+   cada petición y solo acepta tu web como origen.
+2. **Cifradas en este navegador.** Se cifran con AES-GCM de 256 bits y una clave derivada de tu
+   frase de paso (PBKDF2-SHA-256, 600 000 iteraciones). En `localStorage` solo queda el texto
+   cifrado; descifradas viven solo en memoria y al recargar hay que desbloquear. Límite honesto:
+   mientras están desbloqueadas, cualquier código que corra en la página (una extensión maliciosa,
+   por ejemplo) podría leerlas. Por eso la opción 1 es mejor.
+
+Además el Worker solo reenvía una **lista cerrada** de rutas (cuenta, cartera, órdenes, instrumentos,
+historial), valida los campos de cada orden y **bloquea la cuenta Real** salvo que añadas
+`ALLOW_LIVE = true`.
+
+### Guía paso a paso (primera orden sin arriesgar dinero)
+
+**Paso 0 · Simulación local (sin claves, 1 minuto).**
+Pestaña *Ejecución T212* → **Simulación local** → **Conectar**. Ve al *Escáner*, añade `DEMO` a la
+lista, escanea y pulsa **Operar**. En el ticket: **Calcular tamaño** → **Enviar COMPRA**. Verás la
+posición, su orden stop, el registro, y podrás probar el **kill switch**. Todo ocurre en tu
+navegador. (Si el tamaño sale 0, el riesgo es demasiado bajo para la distancia del stop: el ticket
+lo explica.)
+
+**Paso 1 · Generar la API key de la cuenta Demo.**
+1. Entra en Trading 212 (web o app) y cambia a la cuenta **Práctica / Demo** (selector de cuenta).
+2. **Ajustes → API (Beta) → Generar clave API** (el nombre exacto del menú puede variar entre
+   versiones de la app).
+3. Ponle un nombre (p. ej. `CAE`) y marca los permisos que usa CAE: `account`, `portfolio`,
+   `orders:read`, `orders:execute`, `metadata` y `history:orders`. No hacen falta los de *pies*,
+   dividendos ni transacciones. Sin `orders:execute` puedes conectar y ver la cuenta, pero no operar.
+4. **No actives la restricción por IP** si vas a usar el Worker: las peticiones salen de IPs de
+   Cloudflare que cambian y la clave dejaría de funcionar.
+5. Copia la **API key** y el **API secret**. El secreto **solo se muestra una vez**: guárdalo en tu
+   gestor de contraseñas. Las claves de Demo no sirven para la cuenta Real ni al revés.
+
+**Paso 2 · Configurar el Cloudflare Worker** (el mismo que el proxy de datos).
+1. https://dash.cloudflare.com → **Workers & Pages → Create → Worker** → nombre `cae-proxy` →
+   **Deploy** → **Edit code** → borra todo, pega [`tools/cloudflare-worker.js`](tools/cloudflare-worker.js)
+   → **Deploy**. (Si ya tenías el proxy de la versión 2, sustituye su código por este.)
+2. En el Worker: **Settings → Variables and Secrets → Add**:
+
+   | Nombre | Tipo | Valor |
+   |---|---|---|
+   | `ALLOWED_ORIGINS` | Text | `https://TU-USUARIO.github.io` (sin barra ni `/CAE-terminal`) |
+   | `ACCESS_TOKEN` | **Secret** | una contraseña larga inventada por ti |
+   | `T212_DEMO_KEY` | **Secret** | tu API key de Demo |
+   | `T212_DEMO_SECRET` | **Secret** | tu API secret de Demo |
+   | `ALLOW_LIVE` | Text | **no la crees todavía** (solo `true` cuando quieras operar en Real) |
+   | `T212_LIVE_KEY` / `T212_LIVE_SECRET` | Secret | más adelante, las de la cuenta Real |
+
+   Sin `ALLOWED_ORIGINS` el Worker se niega a hablar con Trading 212. Si guardas claves en el
+   Worker y no defines `ACCESS_TOKEN`, también se niega.
+3. Copia la URL del Worker (`https://cae-proxy.TU-USUARIO.workers.dev`).
+
+**Paso 3 · Conectar CAE con la Demo.**
+1. Pestaña *Ejecución T212* → **Demo T212**.
+2. Pega la URL del Worker. En «Dónde están las claves» deja **Secretos del Worker**.
+3. Escribe el **token de acceso** (`ACCESS_TOKEN`). Opcional: escribe una **frase de paso** de 10+
+   caracteres y pulsa **🔒 Guardar cifrado** para no tener que escribir el token cada vez (luego
+   bastará **🔓 Desbloquear**).
+4. **Conectar.** Deben aparecer el valor de la cuenta, el efectivo y las posiciones de la Demo.
+   Si falla, el error exacto aparece arriba y en el **Registro** (401 = clave o secreto incorrectos
+   o de otro entorno; 403 = permisos de la clave, origen o token del Worker).
+
+**Paso 4 · Primera orden simulada en la Demo.**
+1. Escáner → elige una acción (p. ej. `AAPL`) → **Operar** (o «Usar el activo del gráfico»).
+2. Comprueba el instrumento propuesto (`AAPL_US_EQ`), pulsa **Calcular tamaño**, revisa cantidad,
+   valor y riesgo, y **Enviar COMPRA a mercado**. Con el mercado cerrado la orden queda pendiente
+   hasta la apertura; CAE coloca el stop cuando se ejecuta.
+3. Comprueba en la app de Trading 212 (cuenta Práctica) la posición y la orden stop.
+4. Prueba el **kill switch**: la orden stop debe desaparecer de *Órdenes pendientes*.
+5. Deja varias semanas el modo **semi-automático** en Demo y compara lo ejecutado con el backtest
+   antes de pensar en la cuenta Real.
+
+**Paso 5 · (Solo cuando estés listo) Cuenta Real.** Genera la clave en la cuenta Real, guárdala como
+`T212_LIVE_KEY`/`T212_LIVE_SECRET`, añade `ALLOW_LIVE = true` y elige **REAL** en CAE. Recuerda:
+solo órdenes a mercado, stops virtuales con la pestaña abierta y stop manual en la app.
 
 ## Fuentes de datos
 
@@ -59,8 +225,10 @@ Si todo falla pero el activo ya se descargó antes, se usan las velas guardadas 
    pega el archivo [`tools/cloudflare-worker.js`](tools/cloudflare-worker.js) → **Deploy**.
 3. Copia la dirección (`https://cae-proxy.TU-USUARIO.workers.dev`) en
    **⚙ Parámetros → Fuentes de datos → Proxy CORS personal**.
-4. Recomendado: en el Worker, cambia `https://TU-USUARIO.github.io` por tu dirección real.
-   Así solo tu web puede usarlo. El Worker solo reenvía a Yahoo, Stooq, Twelve Data y Binance.
+4. Recomendado: en el Worker, **Settings → Variables and Secrets**, crea `ALLOWED_ORIGINS` con tu
+   dirección (`https://TU-USUARIO.github.io`). Así solo tu web puede usarlo. Para datos, el Worker
+   solo reenvía a Yahoo, Stooq, Twelve Data y Binance. El mismo Worker hace de puente con
+   Trading 212 (sección anterior).
 
 ### Caché
 
@@ -91,17 +259,27 @@ de la referencia Python (`dev/referencia-python/`). Para garantizar los **mismos
   **suma exactamente redondeada** (algoritmo de Shewchuk, el mismo `math.fsum` de Python), y la
   semilla de `ta.rma`/`ta.ema` usa la **suma por parejas de numpy**. Así el resultado no depende
   del orden de las operaciones y coincide bit a bit.
-- `tests/fixtures/parity.json` contiene 6 casos calculados con Python (demo 1H, 4H y 1D; HTF
+- `tests/fixtures/parity.json` contiene 9 casos calculados con Python (demo 1H, 4H y 1D; HTF
   obligatoria y desactivada; sin volumen; parámetros alterados; solo cortos con precios ~1.0;
-  precios redondeados para forzar empates). Las pruebas recalculan todo en JavaScript y exigen:
-  - **80 series por caso idénticas bit a bit** (régimen, ADX, KAMA, HTF, pivotes, BOS, barridos,
-    FVG, momentum, squeeze, volumen relativo, los 6 pilares, puntuaciones, señales, distancia del
-    stop, niveles, capital y drawdown), comparadas por SHA-256 de sus valores float64;
+  precios redondeados para forzar empates; mercado con horario + Invest + salida híbrida + filtros
+  de sesión/mecha + umbral adaptativo; trailing ATR + spread; híbrido sin breakeven). Las pruebas
+  recalculan todo en JavaScript y exigen:
+  - **87 series por caso**: 86 **idénticas bit a bit** (régimen, ADX, KAMA, HTF, pivotes, BOS,
+    barridos, FVG, momentum, squeeze, volumen relativo, los 6 pilares, puntuaciones, filtros de
+    sesión, mecha y spread, umbral efectivo, señales, distancia del stop, niveles, capital y
+    drawdown), comparadas por SHA-256 de sus valores float64; el spread implícito (usa `log`/`exp`)
+    con diferencia relativa ≤ 1e-12;
   - **operaciones, eventos y métricas idénticos campo a campo**, incluido el Monte Carlo con los
     mismos índices de remuestreo. Solo el CAGR, el Calmar y el p-valor (que usan `pow`/`exp` de la
     librería matemática) admiten una diferencia relativa ≤ 1e-12.
 - **No repintado:** se recalcula con el historial truncado en 9 puntos (incluidos cortes a mitad de
-  una vela de 4H) y todo lo anterior al corte tiene que ser idéntico.
+  una vela de 4H), con 3 configuraciones (por defecto; todas las mejoras activadas; Invest +
+  trailing), y todo lo anterior al corte tiene que ser idéntico.
+- **Ejecución y validación** (`tests/exec.test.mjs`, 62 pruebas): Worker (orígenes, rutas, cuenta
+  real bloqueada, token), caja fuerte cifrada, cliente de Trading 212 (autenticación, límites,
+  sin reintentos de órdenes), mapeo de tickers, tamaño de órdenes, ejecutor completo contra el
+  bróker simulado (semi, piloto, duplicados, límites, espejo del modelo, kill switch, stop virtual
+  en Real), Walk-Forward sin fuga, invariantes MAE/MFE y modo Invest.
 
 **Para comprobarlo tú mismo** abre `https://TU-USUARIO.github.io/CAE-terminal/tests/`: se ejecuta
 todo en tu navegador y termina con «✓ Todo idéntico». Con Node 18+: `npm test`.
@@ -116,6 +294,8 @@ fórmulas sí son idénticas (lo prueban los índices inyectados).
 - **Stop:** al nivel, o a la apertura si hay hueco en contra, + deslizamiento. Si en la misma vela
   se tocan stop y objetivo, **salta primero el stop**.
 - **TP1/TP2/TP3:** límite al nivel exacto. 33 % en cada uno, stop a breakeven tras TP1 y a TP1 tras TP2.
+- **Trailing ATR** (salidas Híbrido y Trailing): se activa cuando el precio ha ido +N R a favor;
+  stop = extremo desde la entrada hasta la vela anterior − K × ATR de la vela anterior; solo sube.
 - **Stop temporal** (34 velas sin TP1) e **invalidación:** al cierre.
 - **Comisión** porcentual en cada ejecución, con perfiles por tipo de activo (editables).
 - **Tamaño:** capital × riesgo % / distancia del stop, con tope de apalancamiento (3x por defecto).
@@ -132,6 +312,21 @@ fórmulas sí son idénticas (lo prueban los índices inyectados).
   8 peticiones por minuto (la app espera entre páginas).
 - **El p-valor usa la aproximación normal del estadístico t** (razonable con 30+ operaciones).
 - **El Monte Carlo baraja operaciones independientes.** No captura regímenes persistentes.
+- **El escáner usa una historia más corta** para ir rápido: los indicadores de la última vela
+  pueden diferir mínimamente del análisis completo por el arranque de las medias recursivas, y la
+  posición «en curso» del modelo depende de dónde empieza la historia.
+- **Trading 212:** solo acciones y ETF en Invest/ISA, solo largos; en Real solo órdenes a mercado
+  (stops virtuales que dependen de que la pestaña esté abierta). El ejecutor ejecuta a mercado al
+  cierre de vela lo que el backtest llena dentro de la vela: habrá diferencias de precio. La
+  automatización se detiene si cierras la pestaña o el ordenador entra en reposo (los navegadores
+  además ralentizan los temporizadores de las pestañas en segundo plano a ~1 por minuto).
+- **La API de Trading 212 está en beta** y cambia: CAE admite las dos variantes de respuesta
+  conocidas (`/equity/portfolio` y `/equity/positions`, `/equity/account/cash` y `/summary`), pero
+  una versión nueva podría romper algo. El registro muestra el error exacto.
+- **La simulación local no convierte divisas** y llena al último cierre conocido: sirve para probar
+  el flujo, no para medir resultados.
+- **Este código envía órdenes reales si tú lo configuras para ello.** Revísalo antes de usarlo con
+  dinero real. Empieza siempre por Simulación local y Demo.
 - **Un buen backtest no garantiza resultados futuros.** El siguiente paso es un forward test en demo.
 
 ## Estructura
@@ -143,6 +338,14 @@ CAE-terminal/
 ├── css/style.css
 ├── js/
 │   ├── app.js               interfaz, gráficos, CSV, ajustes
+│   ├── ui-validation.js     paneles MAE/MFE, comparación de salidas y Walk-Forward
+│   ├── ui-scanner.js        pestaña Escáner
+│   ├── ui-exec.js           pestaña Ejecución T212 (conexión, ticket, kill switch, registro)
+│   ├── validation.js        Walk-Forward, excursión MAE/MFE, comparación de salidas
+│   ├── scanner.js           escáner multi-activo (mismo motor, última vela cerrada)
+│   ├── t212.js              cliente de la API de Trading 212, bróker simulado, mapeo y tamaño
+│   ├── executor.js          ejecutor «espejo del modelo», límites y kill switch
+│   ├── vault.js             caja fuerte AES-GCM para las claves (opcional)
 │   ├── config.js            activos, temporalidades, costes, proxies
 │   ├── data.js              Binance · Yahoo vía proxy · Twelve Data · Stooq · caché IndexedDB
 │   ├── candles.js           velas: demo, remuestreo, lectura de CSV
@@ -154,9 +357,9 @@ CAE-terminal/
 │   └── vendor/              copia local de Lightweight Charts v4.2.3 (respaldo del CDN) + licencia
 ├── tests/
 │   ├── index.html           pruebas de paridad y no repintado EN EL NAVEGADOR
-│   ├── parity-lib.mjs · parity.test.mjs · data.test.mjs   (Node: npm test)
+│   ├── parity-lib.mjs · parity.test.mjs · data.test.mjs · exec.test.mjs   (Node: npm test)
 │   └── fixtures/parity.json resultados de referencia generados con Python
-├── tools/cloudflare-worker.js   proxy CORS personal gratuito
+├── tools/cloudflare-worker.js   proxy de datos + puente seguro a Trading 212 (Demo y Real)
 └── dev/                     solo desarrollo: referencia Python y generadores (la web no los usa)
 ```
 

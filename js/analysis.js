@@ -1,7 +1,8 @@
 // Orquestación: velas → motor → simulación → métricas → objeto de resultados para la interfaz.
 // Port de backend/service.py. No hace ninguna petición de red: recibe las velas ya cargadas.
 import { ANNUALIZATION, COST_PROFILES, TIMEFRAMES } from './config.js';
-import { computeSignals, hudSnapshot, makeParams, REGIME_TEXT, simulate } from './engine.js';
+import { computeSignals, hudSnapshot, isInvest, makeParams, REGIME_TEXT, simulate } from './engine.js';
+import { excursionStats, exitComparison } from './validation.js';
 import { nanMedian } from './indicators.js';
 import * as M from './metrics.js';
 
@@ -61,7 +62,9 @@ export function runAnalysis(data, asset, opts) {
   const mcSims = Number(opts.mcSims ?? 5000);
   const warnings = [...(opts.warnings || [])];
 
-  const prof = COST_PROFILES[asset.cls] || COST_PROFILES.stock;
+  const prof0 = COST_PROFILES[asset.cls] || COST_PROFILES.stock;
+  // Trading 212 Invest: sin comisión, pero 0.15 % de cambio de divisa si el activo no cotiza en la divisa de la cuenta
+  const prof = isInvest(p) ? { ...prof0, ...COST_PROFILES.t212_invest, slippage_pct: prof0.slippage_pct } : prof0;
   const commission = p.commission_pct === null ? prof.commission_pct : p.commission_pct;
   const slippage = p.slippage_pct === null ? prof.slippage_pct : p.slippage_pct;
   const htf = TIMEFRAMES[tf].htf;
@@ -79,6 +82,9 @@ export function runAnalysis(data, asset, opts) {
   const mc = M.monteCarlo(trades, mcSims, 42, opts.mcIndexSource || null);
   const checks = M.verdict(stats, split, mc);
   const hud = hudSnapshot(data, S, sim, p, htf);
+  const annDays = ANNUALIZATION[asset.cls] || 252;
+  const excursion = excursionStats(trades, p);
+  const exitCmp = opts.skipExtras ? null : exitComparison(data, S, p, commission, slippage, annDays);
 
   if (!S.vol_avail.some((x) => x)) {
     warnings.push('Este activo no publica volumen fiable: el pilar de Volumen se excluye y la puntuación se renormaliza.');
@@ -117,6 +123,8 @@ export function runAnalysis(data, asset, opts) {
       tp2: arr(sim.levels.tp2, dec),
       tp3: arr(sim.levels.tp3, dec),
       adx: arr(S.adx, 2),
+      thr_long: arr(S.thr_long),
+      thr_short: arr(S.thr_short),
     },
     regime_names: { ...REGIME_TEXT },
     events: sim.events,
@@ -134,6 +142,8 @@ export function runAnalysis(data, asset, opts) {
     breakdown: brk,
     monte_carlo: mc,
     verdict: checks,
+    excursion,
+    exit_compare: exitCmp,
     params: p,
   };
   payload.meta.elapsed_ms = Math.round(performance.now() - t0);

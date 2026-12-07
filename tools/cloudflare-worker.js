@@ -1,72 +1,157 @@
 // ═════════════════════════════════════════════════════════════════════════════
-// Proxy CORS PERSONAL para CAE Terminal · Cloudflare Workers (plan gratuito: 100 000 peticiones/día)
+// Worker PERSONAL de CAE Terminal · Cloudflare Workers (plan gratuito: 100 000 peticiones/día)
 //
-// Por qué: Yahoo Finance y Stooq no permiten que una web (como tu GitHub Pages) les pida
-// datos directamente (CORS). Los proxies públicos gratuitos se caen o limitan. Con este
-// Worker tienes uno propio, gratis y solo para tus dominios.
+// Hace dos cosas:
+//   1) PROXY DE DATOS (GET /?url=...): Yahoo Finance, Stooq, Twelve Data y Binance, que no permiten
+//      que tu web en GitHub Pages les pida datos directamente (CORS).
+//   2) PUENTE SEGURO A TRADING 212 (/t212/demo/... y /t212/live/...): la API de Trading 212 tampoco
+//      admite llamadas desde una web. El Worker solo reenvía una LISTA CERRADA de rutas (cuenta,
+//      cartera, órdenes, instrumentos), solo desde tus orígenes, y bloquea la cuenta REAL salvo
+//      que la actives tú de forma explícita.
 //
-// Instalación (5 minutos, sin instalar nada):
-//   1. https://dash.cloudflare.com → crea una cuenta gratuita → Workers & Pages → Create → Worker.
-//   2. Ponle nombre (p. ej. cae-proxy) → Deploy → Edit code → borra todo y pega ESTE archivo → Deploy.
-//   3. Copia la URL (https://cae-proxy.TU-USUARIO.workers.dev) y pégala en CAE Terminal:
-//      ⚙ Parámetros → Fuentes de datos → Proxy CORS personal.
-//   4. (Recomendado) Cambia ALLOWED_ORIGINS por la dirección de tu web.
+// Instalación (pasos detallados en el README):
+//   1. https://dash.cloudflare.com → Workers & Pages → Create → Worker → Deploy → Edit code →
+//      borra todo, pega ESTE archivo → Deploy.
+//   2. Settings → Variables and Secrets (todas opcionales salvo ALLOWED_ORIGINS para Trading 212):
+//        ALLOWED_ORIGINS   (Text)   https://TU-USUARIO.github.io       ← tu web, sin barra final
+//        ACCESS_TOKEN      (Secret) una contraseña larga inventada por ti (recomendado SIEMPRE)
+//        T212_DEMO_KEY     (Secret) } Opción MÁS SEGURA: las claves de Trading 212 viven aquí y
+//        T212_DEMO_SECRET  (Secret) } nunca en el navegador. Entonces ACCESS_TOKEN es obligatorio.
+//        ALLOW_LIVE        (Text)   true  ← solo cuando quieras operar con DINERO REAL
+//        T212_LIVE_KEY / T212_LIVE_SECRET (Secret) si guardas aquí también las claves reales.
+//   3. Copia la URL (https://cae-proxy.TU-USUARIO.workers.dev) en CAE Terminal.
 // ═════════════════════════════════════════════════════════════════════════════
 
-// Orígenes que pueden usar el proxy. Pon aquí tu GitHub Pages (sin barra final).
-const ALLOWED_ORIGINS = [
-  'https://TU-USUARIO.github.io',
-  'http://localhost:8000',
-  'http://127.0.0.1:8000',
-];
+// Orígenes por defecto si no defines la variable ALLOWED_ORIGINS (separados por comas).
+const DEFAULT_ORIGINS = ['https://TU-USUARIO.github.io', 'http://localhost:8000', 'http://127.0.0.1:8000'];
 
-// Solo se reenvían peticiones a estos servidores de datos (nunca a cualquier web)
-const ALLOWED_HOSTS = [
-  'query1.finance.yahoo.com',
-  'query2.finance.yahoo.com',
-  'stooq.com',
-  'api.twelvedata.com',
-  'data-api.binance.vision',
-  'api.binance.com',
+// Proxy de datos: solo estos servidores (nunca cualquier web)
+const DATA_HOSTS = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com', 'stooq.com', 'api.twelvedata.com', 'data-api.binance.vision', 'api.binance.com'];
+
+const T212_HOSTS = { demo: 'https://demo.trading212.com/api/v0/', live: 'https://live.trading212.com/api/v0/' };
+// Rutas permitidas de Trading 212: [método, expresión]
+const T212_ROUTES = [
+  ['GET', /^equity\/account\/(cash|info|summary)$/],
+  ['GET', /^equity\/(portfolio|positions)$/],
+  ['GET', /^equity\/portfolio\/[A-Za-z0-9_.-]{1,40}$/],
+  ['GET', /^equity\/orders$/],
+  ['GET', /^equity\/orders\/\d{1,20}$/],
+  ['GET', /^equity\/metadata\/(instruments|exchanges)$/],
+  ['GET', /^equity\/history\/orders$/],
+  ['POST', /^equity\/orders\/(market|limit|stop|stop_limit)$/],
+  ['DELETE', /^equity\/orders\/\d{1,20}$/],
 ];
+const ORDER_FIELDS = new Set(['ticker', 'quantity', 'stopPrice', 'limitPrice', 'timeValidity', 'extendedHours']);
+
+function origins(env) {
+  const v = (env && env.ALLOWED_ORIGINS) || '';
+  return v ? v.split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean) : DEFAULT_ORIGINS;
+}
+const placeholder = (list) => list.some((o) => o.includes('TU-USUARIO'));
+
+function safeEqual(a, b) {
+  a = String(a || ''); b = String(b || '');
+  if (!a || !b || a.length !== b.length) return false;
+  let r = 0;
+  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+
+function corsHeaders(origin, ok) {
+  return {
+    'Access-Control-Allow-Origin': ok ? origin : 'null',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-CAE-Token',
+    'Access-Control-Expose-Headers': 'x-ratelimit-limit, x-ratelimit-period, x-ratelimit-remaining, x-ratelimit-reset, x-ratelimit-used',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  };
+}
+const json = (obj, status, cors) => new Response(JSON.stringify(obj), { status, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
+    const url = new URL(request.url);
     const origin = request.headers.get('Origin') || '';
-    const allowOrigin = ALLOWED_ORIGINS.includes(origin) || ALLOWED_ORIGINS.some((o) => o.includes('TU-USUARIO')) ? (origin || '*') : null;
-    const cors = {
-      'Access-Control-Allow-Origin': allowOrigin || 'null',
-      'Access-Control-Allow-Methods': 'GET, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
-      'Access-Control-Max-Age': '86400',
-      Vary: 'Origin',
-    };
+    const list = origins(env);
+    const isT212 = url.pathname.startsWith('/t212/');
+    // Datos: con el marcador TU-USUARIO sin cambiar se admite cualquier origen (compatibilidad).
+    // Trading 212: SIEMPRE exige que tu origen esté configurado.
+    const originOk = list.includes(origin) || (!isT212 && placeholder(list));
+    const cors = corsHeaders(origin || '*', originOk);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-    if (request.method !== 'GET') return new Response('Solo GET', { status: 405, headers: cors });
-    if (!allowOrigin) return new Response('Origen no permitido', { status: 403, headers: cors });
-
-    const target = new URL(request.url).searchParams.get('url');
-    let url;
-    try { url = new URL(target); } catch { return new Response('Falta ?url=', { status: 400, headers: cors }); }
-    if (url.protocol !== 'https:' || !ALLOWED_HOSTS.includes(url.hostname)) {
-      return new Response('Destino no permitido', { status: 403, headers: cors });
+    if (!originOk) {
+      return json({ error: isT212 && placeholder(list)
+        ? 'Configura ALLOWED_ORIGINS en el Worker (tu https://TU-USUARIO.github.io) para usar Trading 212.'
+        : 'Origen no permitido' }, 403, cors);
     }
-
-    // Caché de borde de 5 minutos para no repetir descargas idénticas
-    const cache = caches.default;
-    const cacheKey = new Request(url.toString(), { method: 'GET' });
-    let res = await cache.match(cacheKey);
-    if (!res) {
-      const upstream = await fetch(url.toString(), {
-        headers: { 'User-Agent': 'Mozilla/5.0 (CAE Terminal personal proxy)', Accept: 'application/json,text/csv,*/*' },
-        cf: { cacheTtl: 300, cacheEverything: true },
-      });
-      res = new Response(upstream.body, upstream);
-      res.headers.set('Cache-Control', 'public, max-age=300');
-      if (upstream.ok) await cache.put(cacheKey, res.clone());
-    }
-    const out = new Response(res.body, res);
-    for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
-    return out;
+    return isT212 ? t212(request, env, url, cors) : dataProxy(request, url, cors);
   },
 };
+
+async function dataProxy(request, url, cors) {
+  if (request.method !== 'GET') return new Response('Solo GET', { status: 405, headers: cors });
+  let target;
+  try { target = new URL(url.searchParams.get('url')); } catch { return new Response('Falta ?url=', { status: 400, headers: cors }); }
+  if (target.protocol !== 'https:' || !DATA_HOSTS.includes(target.hostname)) return new Response('Destino no permitido', { status: 403, headers: cors });
+  // Caché de borde de 5 minutos para no repetir descargas idénticas
+  const cache = caches.default;
+  const cacheKey = new Request(target.toString(), { method: 'GET' });
+  let res = await cache.match(cacheKey);
+  if (!res) {
+    const upstream = await fetch(target.toString(), {
+      headers: { 'User-Agent': 'Mozilla/5.0 (CAE Terminal personal proxy)', Accept: 'application/json,text/csv,*/*' },
+      cf: { cacheTtl: 300, cacheEverything: true },
+    });
+    res = new Response(upstream.body, upstream);
+    res.headers.set('Cache-Control', 'public, max-age=300');
+    if (upstream.ok) await cache.put(cacheKey, res.clone());
+  }
+  const out = new Response(res.body, res);
+  for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
+  return out;
+}
+
+async function t212(request, env, url, cors) {
+  const m = url.pathname.match(/^\/t212\/(demo|live)\/(.+)$/);
+  if (!m) return json({ error: 'Ruta no válida: /t212/demo/... o /t212/live/...' }, 404, cors);
+  const which = m[1];
+  const path = m[2];
+  const method = request.method;
+  if (!T212_ROUTES.some(([mm, re]) => mm === method && re.test(path))) return json({ error: `Ruta no permitida por el Worker: ${method} ${path}` }, 403, cors);
+  if (which === 'live' && String(env.ALLOW_LIVE || '').toLowerCase() !== 'true') {
+    return json({ error: 'La cuenta REAL está bloqueada en el Worker. Añade la variable ALLOW_LIVE = true cuando estés listo.' }, 403, cors);
+  }
+  const KEY = which === 'live' ? env.T212_LIVE_KEY : env.T212_DEMO_KEY;
+  const SECRET = which === 'live' ? env.T212_LIVE_SECRET : env.T212_DEMO_SECRET;
+  const token = request.headers.get('X-CAE-Token');
+  if (KEY && !env.ACCESS_TOKEN) return json({ error: 'Has guardado claves en el Worker: define también ACCESS_TOKEN (secreto) para que nadie más pueda usarlas.' }, 500, cors);
+  if (env.ACCESS_TOKEN && !safeEqual(token, env.ACCESS_TOKEN)) return json({ error: 'Token de acceso del Worker incorrecto o ausente (X-CAE-Token).' }, 401, cors);
+  let auth;
+  if (KEY) auth = SECRET ? 'Basic ' + btoa(`${KEY}:${SECRET}`) : KEY;
+  else auth = request.headers.get('Authorization');
+  if (!auth) return json({ error: 'Faltan las credenciales de Trading 212 (ni en el navegador ni como secretos del Worker).' }, 401, cors);
+
+  let body;
+  if (method === 'POST') {
+    const txt = await request.text();
+    if (txt.length > 2000) return json({ error: 'Cuerpo demasiado grande' }, 413, cors);
+    let obj;
+    try { obj = JSON.parse(txt); } catch { return json({ error: 'JSON no válido' }, 400, cors); }
+    if (!obj || typeof obj !== 'object' || Object.keys(obj).some((k) => !ORDER_FIELDS.has(k))) return json({ error: 'Campos de orden no permitidos' }, 400, cors);
+    body = JSON.stringify(obj);
+  }
+  const target = T212_HOSTS[which] + path + (method === 'GET' ? url.search : '');
+  const upstream = await fetch(target, {
+    method,
+    headers: { Authorization: auth, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body,
+  });
+  const out = new Response(upstream.body, { status: upstream.status, headers: { 'Content-Type': upstream.headers.get('Content-Type') || 'application/json', 'Cache-Control': 'no-store' } });
+  for (const h of ['x-ratelimit-limit', 'x-ratelimit-period', 'x-ratelimit-remaining', 'x-ratelimit-reset', 'x-ratelimit-used']) {
+    const v = upstream.headers.get(h);
+    if (v) out.headers.set(h, v);
+  }
+  for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
+  return out;
+}

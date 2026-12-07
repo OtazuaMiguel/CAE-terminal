@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CAE Terminal · Confluence Alpha Engine</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 1l7 7-7 7-7-7z' fill='%23f0b429'/></svg>">
-  <meta name="description" content="CAE Terminal: motor cuantitativo Confluence Alpha Engine, backtest y validación estadística. 100 % en el navegador.">
+  <meta name="description" content="CAE Terminal: motor cuantitativo Confluence Alpha Engine, backtest, Walk-Forward, escáner y ejecución en Trading 212. 100 % en el navegador.">
   <meta name="theme-color" content="#0a0d13">
   <link rel="stylesheet" href="./css/style.css">
   <!-- TradingView Lightweight Charts™ v4.2.3 (Apache 2.0) vía CDN con verificación de integridad (SRI).
@@ -43,6 +43,8 @@
     <nav class="tabs">
       <button data-tab="chart" class="active">Gráfico</button>
       <button data-tab="bt">Backtest y Validación</button>
+      <button data-tab="scan">Escáner</button>
+      <button data-tab="exec">Ejecución T212 <span id="execDot" class="exec-dot"></span></button>
     </nav>
   </header>
 
@@ -59,7 +61,7 @@
         <div class="sub-head">
           <span>Puntuación de confluencia 0-100</span>
           <span class="dot g"></span>largo <span class="dot r"></span>corto
-          <span class="dash"></span>umbral
+          <span class="dash"></span>umbral efectivo (▲/▼)
           <span class="muted" id="scoreKind"></span>
         </div>
         <div class="chart-wrap sub-wrap"><div id="scoreChart" class="chart"></div></div>
@@ -107,9 +109,167 @@
           </div>
         </div>
 
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-head"><h3>Excursión MAE / MFE</h3><span class="muted small">¿Cuánto fue cada operación en contra (MAE) y a favor (MFE) antes de cerrarse? En R.</span></div>
+            <div id="excCards" class="cards"></div>
+            <div id="excPlot" class="svg-box scatter-box"></div>
+            <ul id="excNotes" class="notes"></ul>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h3>¿Estrangulan TP1 + breakeven a las ganadoras?</h3></div>
+            <p class="muted small" style="margin-top:0">Mismas señales, solo cambia la gestión de salida. ● = configuración actual. Es una comparación <b>in-sample</b>: elegir la mejor fila aquí es optimizar; confírmalo en el Walk-Forward, que prueba las tres salidas fuera de muestra.</p>
+            <table id="exitTable" class="tbl"></table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Walk-Forward Analysis</h3><span class="muted small">Optimiza en una ventana, prueba en la siguiente (nunca vista) y concatena solo los resultados de prueba.</span></div>
+          <div class="wfa-bar">
+            <label class="field"><span class="field-label">Ventanas de prueba</span><select id="wfaFolds"><option>3</option><option>4</option><option selected>5</option><option>6</option><option>8</option><option>10</option></select></label>
+            <label class="field"><span class="field-label">Entrenamiento</span><select id="wfaTrain"><option value="2">2× la prueba</option><option value="3" selected>3× la prueba</option><option value="4">4× la prueba</option></select></label>
+            <label class="field"><span class="field-label">Mín. operaciones</span><input id="wfaMin" type="number" value="10" min="3" step="1" style="width:70px"></label>
+            <label class="chk"><input id="wfaAnchored" type="checkbox"> Anclado (entrenamiento desde el inicio)</label>
+            <button id="wfaRun" class="btn-primary">▶ Ejecutar Walk-Forward</button>
+            <span id="wfaProgress" class="muted small"></span>
+          </div>
+          <div id="wfaOut"></div>
+        </div>
+
         <div class="panel">
           <div class="panel-head"><h3>Operaciones</h3><span class="muted">Clic en una fila para verla en el gráfico · horas en UTC</span></div>
           <div class="table-scroll"><table id="tradesTable" class="tbl trades"></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ PESTAÑA ESCÁNER ═══ -->
+    <section id="tab-scan" class="tab page">
+      <div class="bt">
+        <div class="panel">
+          <div class="panel-head"><h3>Escáner de mercado</h3><span class="muted small">Motor CAE completo sobre cada activo · última vela <b>cerrada</b> · con los parámetros actuales (⚙)</span></div>
+          <div class="scan-bar">
+            <label class="field grow"><span class="field-label">Lista de seguimiento (catálogo, tickers de Yahoo o binance:PAR)</span><input id="scanList" type="text" spellcheck="false"></label>
+            <div class="field"><span class="field-label">Temporalidad</span><div class="seg" id="scanTf"><button data-tf="1H">1H</button><button data-tf="4H" class="active">4H</button><button data-tf="1D">1D</button></div></div>
+            <label class="field"><span class="field-label">Ordenar por</span><select id="scanSort"><option value="best">Puntuación de confluencia</option><option value="gap">Cercanía al umbral</option></select></label>
+            <label class="chk"><input id="scanAuto" type="checkbox"> Auto-refresco</label>
+            <button id="scanBtn" class="btn-primary">⟳ Escanear</button>
+            <button id="scanStop" class="btn-ghost hidden">Detener</button>
+          </div>
+          <div id="scanInfo" class="muted small"></div>
+          <div class="table-scroll tall"><table id="scanTable" class="tbl scan"></table></div>
+          <p class="muted small">Clic en una fila → abre su gráfico y backtest. <b>SEÑAL</b> = el modelo entró en la última vela cerrada. <b>ARMADO</b> = régimen y filtro HTF permiten operar y la puntuación está a ≤ 10 puntos del umbral efectivo (falta el gatillo). Para ir rápido el escáner descarga una historia más corta (1H ≈ 5 meses, 4H ≈ 1,5 años, 1D ≈ 4 años): los indicadores de la última vela coinciden con el análisis completo salvo diferencias mínimas por el arranque de las medias.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ PESTAÑA EJECUCIÓN TRADING 212 ═══ -->
+    <section id="tab-exec" class="tab page">
+      <div class="exec">
+        <div id="exBanner" class="ex-banner"></div>
+        <div class="exec-grid">
+          <div class="exec-col">
+            <div class="panel">
+              <div class="panel-head"><h3>Conexión</h3><span id="connState" class="muted small">Desconectado</span></div>
+              <div class="seg wide" id="envSeg">
+                <button data-env="paper" class="active" title="Bróker simulado en este navegador: sin claves ni red">Simulación local</button>
+                <button data-env="demo" title="Cuenta de práctica de Trading 212 (dinero ficticio)">Demo T212</button>
+                <button data-env="live" class="danger" title="Cuenta REAL: dinero real">REAL</button>
+              </div>
+              <div id="connReal" class="hidden">
+                <label class="fs-row"><span>URL de tu Cloudflare Worker</span><input id="t212Worker" type="text" spellcheck="false" placeholder="https://cae-proxy.TU-USUARIO.workers.dev"></label>
+                <label class="fs-row"><span>Dónde están las claves de Trading 212</span>
+                  <select id="credMode"><option value="worker">Secretos del Worker (más seguro)</option><option value="browser">Cifradas en este navegador</option></select></label>
+                <div id="credBrowser">
+                  <label class="fs-row"><span>API key · Demo</span><input id="kDemo" type="password" autocomplete="off" spellcheck="false" placeholder="(sin cambios)"></label>
+                  <label class="fs-row"><span>API secret · Demo</span><input id="sDemo" type="password" autocomplete="off" spellcheck="false" placeholder="(sin cambios)"></label>
+                  <label class="fs-row"><span>API key · Real</span><input id="kLive" type="password" autocomplete="off" spellcheck="false" placeholder="(opcional)"></label>
+                  <label class="fs-row"><span>API secret · Real</span><input id="sLive" type="password" autocomplete="off" spellcheck="false" placeholder="(opcional)"></label>
+                </div>
+                <label class="fs-row"><span>Token de acceso del Worker (ACCESS_TOKEN)</span><input id="wToken" type="password" autocomplete="off" spellcheck="false" placeholder="(sin cambios)"></label>
+                <label class="fs-row"><span>Frase de paso (cifra lo anterior en este navegador)</span><input id="vPass" type="password" autocomplete="new-password" spellcheck="false" placeholder="mín. 10 caracteres · no se guarda"></label>
+                <div class="btn-row">
+                  <button id="vSave" class="btn-ghost small">🔒 Guardar cifrado</button>
+                  <button id="vUnlock" class="btn-ghost small">🔓 Desbloquear</button>
+                  <button id="vLock" class="btn-ghost small">Bloquear</button>
+                  <button id="vClear" class="btn-ghost small">Borrar</button>
+                </div>
+                <div id="vStatus" class="muted small"></div>
+              </div>
+              <div id="connPaper" class="muted small">Bróker simulado en tu navegador: sin claves y sin red. Las compras se llenan al último cierre que conoce CAE y los stops saltan cuando ese precio los cruza. Sin conversión de divisas. <button id="paperReset" class="btn-ghost small">Reiniciar con 10 000</button></div>
+              <div class="btn-row" style="margin-top:10px">
+                <button id="tConnect" class="btn-primary">Conectar</button>
+                <button id="tDisconnect" class="btn-ghost">Desconectar</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head"><h3>Modo de ejecución</h3></div>
+              <div class="seg wide" id="modeSeg">
+                <button data-mode="manual" class="active">Manual</button>
+                <button data-mode="semi">Semi-automático</button>
+                <button data-mode="auto">Piloto automático</button>
+              </div>
+              <p class="muted small">Manual: solo el ticket. Semi: CAE vigila la lista y te pide confirmar cada señal con un clic. Piloto: envía las señales solo. En ambos casos gestiona las posiciones abiertas como el backtest (TP parciales, breakeven, trailing y salidas del modelo).</p>
+              <label class="fs-row"><span>Lista vigilada (acciones / ETF)</span><input id="exWatch" type="text" spellcheck="false"></label>
+              <label class="fs-row"><span>Temporalidad de las señales</span><select id="exTf"><option>1H</option><option>4H</option><option>1D</option></select></label>
+              <div class="muted small">Modo de cuenta: <b>Invest (solo largos)</b>, forzado aquí porque la API de Trading 212 solo opera cuentas Invest/ISA. Resto de parámetros: los de ⚙.</div>
+              <div id="armRow" class="btn-row hidden" style="margin-top:8px"><button id="exArm" class="btn-ghost danger">Armar LIVE para el piloto automático</button><span id="armState" class="muted small"></span></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head"><h3>Límites de seguridad</h3></div>
+              <label class="fs-row"><span>Riesgo por operación (% de la cuenta)</span><input id="gRisk" type="number" step="0.1" min="0.05" max="5"></label>
+              <label class="fs-row"><span>Tamaño máximo por posición (%)</span><input id="gMaxPos" type="number" step="1" min="1" max="100"></label>
+              <label class="fs-row"><span>Nuevas entradas por día (máx.)</span><input id="gMaxDay" type="number" step="1" min="0" max="50"></label>
+              <label class="fs-row"><span>Posiciones CAE abiertas (máx.)</span><input id="gMaxOpen" type="number" step="1" min="0" max="50"></label>
+              <label class="fs-row"><span>Tipo de cambio manual (cuenta por 1 de la divisa del activo)</span><input id="gFx" type="text" placeholder="automático"></label>
+            </div>
+
+            <div class="panel kill-panel">
+              <div class="panel-head"><h3>Kill switch</h3></div>
+              <button id="killBtn" class="btn-kill">⏻ KILL SWITCH · cancelar órdenes y detener</button>
+              <button id="killCloseBtn" class="btn-ghost danger" style="width:100%;margin-top:6px">… y además cerrar a mercado las posiciones de CAE</button>
+              <button id="resumeBtn" class="btn-ghost" style="width:100%;margin-top:6px">Reanudar (vuelve a modo manual)</button>
+              <p class="muted small">Detiene al instante cualquier ejecución automática, descarta las señales pendientes y cancela <b>todas</b> las órdenes pendientes de la cuenta (también las que no puso CAE).</p>
+            </div>
+          </div>
+
+          <div class="exec-col">
+            <div id="acctCards" class="cards"></div>
+            <div class="panel">
+              <div class="panel-head"><h3>Señales pendientes de confirmar</h3><button id="exRefresh" class="btn-ghost small" style="margin-left:auto">⟳ Actualizar todo</button><button id="exCycle" class="btn-ghost small" title="Busca señales y sincroniza posiciones ahora">Comprobar señales ahora</button></div>
+              <div id="pendingList"><div class="muted small">Ninguna.</div></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h3>Ticket de orden</h3><button id="tkFromChart" class="btn-ghost small" style="margin-left:auto">Usar el activo del gráfico</button></div>
+              <div id="ticket"><div class="muted small">Elige un activo desde el escáner (botón «Operar») o usa el del gráfico.</div></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h3>Posiciones gestionadas por CAE</h3></div>
+              <div class="table-scroll"><table id="managedTable" class="tbl"></table></div>
+            </div>
+            <div class="grid-2">
+              <div class="panel">
+                <div class="panel-head"><h3>Cartera en el bróker</h3></div>
+                <div class="table-scroll"><table id="posTable" class="tbl"></table></div>
+              </div>
+              <div class="panel">
+                <div class="panel-head"><h3>Órdenes pendientes</h3></div>
+                <div class="table-scroll"><table id="ordersTable" class="tbl"></table></div>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h3>Órdenes recientes</h3></div>
+              <div class="table-scroll"><table id="histTable" class="tbl"></table></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h3>Registro (incluye errores de la API)</h3>
+                <select id="logFilter" style="margin-left:auto"><option value="">Todo</option><option value="error">Errores</option><option value="order">Órdenes</option></select>
+                <button id="logClear" class="btn-ghost small">Vaciar</button></div>
+              <div id="logList" class="log"></div>
+            </div>
+          </div>
         </div>
       </div>
     </section>

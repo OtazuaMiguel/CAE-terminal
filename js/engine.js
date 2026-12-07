@@ -44,11 +44,49 @@ export const DEFAULT_PARAMS = Object.freeze({
   equity: 10000.0, risk_pct: 1.0, max_lev: 3.0,
   // Costes (% por lado). null = perfil por defecto de la clase de activo
   commission_pct: null, slippage_pct: null,
+  // ⑦ Modo de cuenta (reglas del instrumento que se va a operar)
+  account_mode: 'CFD (largos y cortos)',  // · Invest (solo largos, sin apalancamiento)
+  // ⑧ Salidas. Por defecto, las del indicador original (TP parciales + BE)
+  exit_mode: 'Clásico (TP parciales)',    // · Híbrido (TP1 + trailing ATR) · Trailing ATR (sin TP)
+  trail_act_r: 1.5,                       // el trailing solo se activa con ≥ +1.5R de excursión a favor
+  trail_atr: 3.0,                         // Chandelier: extremo desde la entrada − 3 × ATR
+  // ⑨ Microestructura (todo apagado por defecto)
+  sess_skip_open: 0,                      // velas bloqueadas tras cada apertura de sesión (solo 1H/4H)
+  sess_block: '',                         // horas UTC bloqueadas, p. ej. "21-23,0"
+  wick_max: 0.0,                          // mecha de rechazo en contra > wick_max × ATR → penalización
+  spread_max: 0.0,                        // spread implícito (Corwin-Schultz) > spread_max × ATR → penalización
+  spread_len: 20,
+  pen_pts: 10,                            // puntos que se suman al umbral por cada penalización
+  // ⑩ Umbral adaptativo (apagado por defecto)
+  thr_adapt: false,
+  thr_vol_rank: 80.0,                     // percentil de ATR% a partir del cual se exige más
+  thr_vol_add: 5,
+  thr_htf_adj: 5,                         // − con HTF a favor, + con HTF en contra
 });
+
+export const ACCOUNT_MODES = ['CFD (largos y cortos)', 'Invest (solo largos, sin apalancamiento)'];
+export const EXIT_MODES = ['Clásico (TP parciales)', 'Híbrido (TP1 + trailing ATR)', 'Trailing ATR (sin TP)'];
+export const isInvest = (p) => p.account_mode === ACCOUNT_MODES[1];
 
 const INT_KEYS = new Set(['min_score', 'atr_len', 'adx_len', 'er_len', 'kama_fast', 'kama_slow', 'slope_len', 'vol_plen',
   'htf_len', 'piv_len', 'range_len', 'mom_len', 'sig_len', 'bb_len', 'rvol_len', 'atr_fast', 'atr_slow', 'sl_look',
-  'tp1_pct', 'tp2_pct', 'time_stop']);
+  'tp1_pct', 'tp2_pct', 'time_stop', 'sess_skip_open', 'spread_len', 'pen_pts', 'thr_vol_add', 'thr_htf_adj']);
+
+/** "21-23,0" → conjunto de horas UTC bloqueadas. Lanza error si el formato no es válido. */
+export function parseHours(s) {
+  const out = new Set();
+  const txt = String(s || '').trim();
+  if (!txt) return out;
+  for (const part of txt.split(',')) {
+    const m = part.trim().match(/^(\d{1,2})(?:\s*-\s*(\d{1,2}))?$/);
+    if (!m) throw new Error(`Horas bloqueadas no válidas: "${part.trim()}" (formato: 21-23,0)`);
+    const a = Number(m[1]), b = m[2] === undefined ? a : Number(m[2]);
+    if (a > 23 || b > 23) throw new Error('Las horas bloqueadas van de 0 a 23 (UTC)');
+    if (a <= b) for (let x = a; x <= b; x++) out.add(x);
+    else { for (let x = a; x <= 23; x++) out.add(x); for (let x = 0; x <= b; x++) out.add(x); }
+  }
+  return out;
+}
 
 /** Equivalente a Params.from_dict + validate. */
 export function makeParams(d) {
@@ -77,10 +115,22 @@ export function validateParams(p) {
   if (!(p.tp1_pct >= 0 && p.tp1_pct <= 60 && p.tp2_pct >= 0 && p.tp2_pct <= 40)) throw new Error('Los % de cierre parcial deben ser TP1 ≤ 60 y TP2 ≤ 40');
   if (!(p.risk_pct >= 0.05 && p.risk_pct <= 5)) throw new Error('El riesgo por operación debe estar entre 0.05% y 5%');
   if (p.bb_mult <= 1.0) throw new Error('Bollinger · desviaciones debe ser > 1');
-  for (const name of ['atr_len', 'adx_len', 'er_len', 'piv_len', 'mom_len', 'sig_len', 'bb_len', 'rvol_len', 'atr_fast', 'atr_slow', 'range_len', 'sl_look', 'vol_plen', 'htf_len', 'slope_len']) {
+  for (const name of ['atr_len', 'adx_len', 'er_len', 'piv_len', 'mom_len', 'sig_len', 'bb_len', 'rvol_len', 'atr_fast', 'atr_slow', 'range_len', 'sl_look', 'vol_plen', 'htf_len', 'slope_len', 'spread_len']) {
     if (p[name] < 1) throw new Error(`${name} debe ser ≥ 1`);
   }
+  if (!ACCOUNT_MODES.includes(p.account_mode)) throw new Error('account_mode no válido');
+  if (!EXIT_MODES.includes(p.exit_mode)) throw new Error('exit_mode no válido');
+  if (isInvest(p) && p.direction === 'Solo cortos') throw new Error('En modo Invest (solo largos) no se puede elegir «Solo cortos».');
+  if (!(p.trail_act_r >= 0 && p.trail_atr > 0)) throw new Error('Trailing: activación ≥ 0R y múltiplo de ATR > 0');
+  if (p.sess_skip_open < 0 || p.wick_max < 0 || p.spread_max < 0 || p.pen_pts < 0 || p.thr_vol_add < 0 || p.thr_htf_adj < 0) {
+    throw new Error('Los filtros de microestructura y del umbral adaptativo no admiten valores negativos');
+  }
+  parseHours(p.sess_block);
 }
+
+// Segundos de la vela base a partir de su HTF (misma tabla que config.TIMEFRAMES)
+const BASE_SEC = { '4H': 3600, '1D': 14400, '1W': 86400 };
+const CS_K = 3.0 - 2.0 * Math.SQRT2;
 
 export const REGIME_TEXT = { 1: 'TENDENCIA ALCISTA', '-1': 'TENDENCIA BAJISTA', 0: 'RANGO', 2: 'TRANSICIÓN', 3: 'VOLATILIDAD EXTREMA' };
 
@@ -101,7 +151,7 @@ export function minTick(c) {
 // Indicadores, régimen, estructura y puntuación
 // data = { t: Float64Array(seg. Unix), o, h, l, c, v: Float64Array }
 // ═════════════════════════════════════════════════════════════════════════════
-export function computeSignals(data, p, htf) {
+export function computeCore(data, p, htf) {
   const { t, o, h, l, c } = data;
   const v = data.v;
   const n = c.length;
@@ -274,20 +324,102 @@ export function computeSignals(data, p, htf) {
     scoreShort[i] = rg === 0 ? scoreMs[i] : scoreTs[i];
   }
 
-  // 9 · Filtros duros y señales candidatas
+  // Corwin-Schultz: spread implícito (fracción del precio) a partir de máximos y mínimos de 2 velas
+  const csRaw = nan(n);
+  for (let i = 1; i < n; i++) {
+    if (!(l[i] > 0 && l[i - 1] > 0)) continue;
+    const r0 = Math.log(h[i] / l[i]), r1 = Math.log(h[i - 1] / l[i - 1]);
+    const beta = r0 * r0 + r1 * r1;
+    const g = Math.log(Math.max(h[i], h[i - 1]) / Math.min(l[i], l[i - 1]));
+    const gamma = g * g;
+    const alpha = (Math.sqrt(2.0 * beta) - Math.sqrt(beta)) / CS_K - Math.sqrt(gamma / CS_K);
+    const ea = Math.exp(alpha);
+    csRaw[i] = Math.max(0.0, 2.0 * (ea - 1.0) / (1.0 + ea));
+  }
+
+  return {
+    atr: a, atr_pct: atrPct, atr_rank: atrRank, vol_extrem: volExtrem, atr_ratio: atrRatio,
+    adx, er, kama, kama_slope: kamaSlope, regime,
+    htf_state: htfState, htf_bull: htfBull, htf_bear: htfBear, htf_ema: hEma, htf_active: htfActive,
+    last_ph: lastPhArr, last_pl: lastPlArr, bos_up: bosUp, bos_dn: bosDn,
+    sweep_low: sweepLow, sweep_high: sweepHigh, mr_sweep_low: mrSweepLow, mr_sweep_high: mrSweepHigh,
+    bull_struct: bullStruct, bear_struct: bearStruct, fvg_up: fvgUp, fvg_dn: fvgDn,
+    mz, zp, sqz_on: sqzOn, rvol, vol_avail: volAvail, clv,
+    score_tl: scoreTl, score_ts: scoreTs, score_ml: scoreMl, score_ms: scoreMs,
+    score_long: scoreLong, score_short: scoreShort,
+    pillars_long: { reg: P.regTl, htf: P.htfTl, str: P.strTl, mom: P.momTl, vol: P.volL, vlt: P.vltTl },
+    pillars_short: { reg: P.regTs, htf: P.htfTs, str: P.strTs, mom: P.momTs, vol: P.volS, vlt: P.vltTs },
+    pillars_mr_long: { reg: P.regM, htf: P.htfMl, str: P.strMl, mom: P.extMl, vol: P.volL, vlt: P.vltM },
+    pillars_mr_short: { reg: P.regM, htf: P.htfMs, str: P.strMs, mom: P.extMs, vol: P.volS, vlt: P.vltM },
+    max_pts: maxPts,
+    _trig_tl: trigTl, _trig_ts: trigTs, _cs_raw: csRaw,
+  };
+}
+
+/**
+ * Fase 2: filtros de microestructura, umbral efectivo, señales y distancia del stop.
+ * Solo usa parámetros "baratos" (umbral, filtros, dirección, stop), así que el Walk-Forward
+ * puede reutilizar la fase 1 (indicadores) para muchas combinaciones sin recalcularla.
+ */
+export function finalizeSignals(core, data, p, htf) {
+  const { t, o, h, l, c } = data;
+  const n = c.length;
+  const a = core.atr, regime = core.regime, htfState = core.htf_state, htfActive = core.htf_active;
+  const trigTl = core._trig_tl, trigTs = core._trig_ts;
+  const scoreTl = core.score_tl, scoreTs = core.score_ts, scoreMl = core.score_ml, scoreMs = core.score_ms;
+  const mrSweepLow = core.mr_sweep_low, mrSweepHigh = core.mr_sweep_high;
+
+  // 9a · Sesiones (solo intradía): velas tras un hueco de sesión y horas UTC bloqueadas
+  const baseSec = BASE_SEC[htf] || 86400;
+  const intraday = baseSec < 86400;
+  const blocked = parseHours(p.sess_block);
+  const sessOk = new Uint8Array(n);
+  let since = 0;
+  for (let i = 0; i < n; i++) {
+    if (!intraday) { sessOk[i] = 1; continue; }
+    since = i === 0 || (t[i] - t[i - 1]) > 1.5 * baseSec ? 0 : since + 1;
+    const hour = Math.floor((((t[i] % 86400) + 86400) % 86400) / 3600);
+    sessOk[i] = since >= p.sess_skip_open && !blocked.has(hour) ? 1 : 0;
+  }
+
+  // 9b · Mecha de rechazo en contra y spread implícito
+  const wickL = mapB(n, (i) => p.wick_max > 0 && (h[i] - Math.max(o[i], c[i])) > p.wick_max * a[i]);
+  const wickS = mapB(n, (i) => p.wick_max > 0 && (Math.min(o[i], c[i]) - l[i]) > p.wick_max * a[i]);
+  const spreadEst = sma(core._cs_raw, p.spread_len);
+  const spreadBad = mapB(n, (i) => p.spread_max > 0 && spreadEst[i] * c[i] > p.spread_max * a[i]);
+
+  // 9c · Umbral efectivo = umbral base + ajuste por volatilidad + ajuste por HTF + penalizaciones
+  const thrL = new Float64Array(n), thrS = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let base = p.min_score;
+    let adjL = 0, adjS = 0;
+    if (p.thr_adapt) {
+      if (core.atr_rank[i] >= p.thr_vol_rank) base += p.thr_vol_add;
+      if (htfActive) {
+        const hs = htfState[i];
+        adjL = hs === 1 ? -p.thr_htf_adj : hs === -1 ? p.thr_htf_adj : 0;
+        adjS = hs === -1 ? -p.thr_htf_adj : hs === 1 ? p.thr_htf_adj : 0;
+      }
+    }
+    const penBoth = spreadBad[i] ? p.pen_pts : 0;
+    thrL[i] = base + adjL + penBoth + (wickL[i] ? p.pen_pts : 0);
+    thrS[i] = base + adjS + penBoth + (wickS[i] ? p.pen_pts : 0);
+  }
+
+  // 9d · Filtros duros y señales candidatas
   let gateL, gateS;
   if (!htfActive || p.htf_mode === 'Solo puntuación') { gateL = () => true; gateS = () => true; }
   else if (p.htf_mode === 'Obligatoria (alineada)') { gateL = (i) => htfState[i] === 1; gateS = (i) => htfState[i] === -1; }
   else { gateL = (i) => htfState[i] !== -1; gateS = (i) => htfState[i] !== 1; }
   const dirL = p.direction !== 'Solo cortos';
-  const dirS = p.direction !== 'Solo largos';
+  const dirS = p.direction !== 'Solo largos' && !isInvest(p);
   const useTrend = p.mode !== 'Solo reversión';
   const useMr = p.mode !== 'Solo tendencia';
 
-  const sigTl = mapB(n, (i) => useTrend && regime[i] === 1 && trigTl[i] && gateL(i) && scoreTl[i] >= p.min_score);
-  const sigTs = mapB(n, (i) => useTrend && regime[i] === -1 && trigTs[i] && gateS(i) && scoreTs[i] >= p.min_score);
-  const sigMl = mapB(n, (i) => useMr && regime[i] === 0 && mrSweepLow[i] && gateL(i) && scoreMl[i] >= p.min_score);
-  const sigMs = mapB(n, (i) => useMr && regime[i] === 0 && mrSweepHigh[i] && gateS(i) && scoreMs[i] >= p.min_score);
+  const sigTl = mapB(n, (i) => useTrend && regime[i] === 1 && trigTl[i] && gateL(i) && sessOk[i] && scoreTl[i] >= thrL[i]);
+  const sigTs = mapB(n, (i) => useTrend && regime[i] === -1 && trigTs[i] && gateS(i) && sessOk[i] && scoreTs[i] >= thrS[i]);
+  const sigMl = mapB(n, (i) => useMr && regime[i] === 0 && mrSweepLow[i] && gateL(i) && sessOk[i] && scoreMl[i] >= thrL[i]);
+  const sigMs = mapB(n, (i) => useMr && regime[i] === 0 && mrSweepHigh[i] && gateS(i) && sessOk[i] && scoreMs[i] >= thrS[i]);
   const longSig = mapB(n, (i) => dirL && (sigTl[i] || sigMl[i]) && isNum(a[i]));
   const shortSig = mapB(n, (i) => dirS && (sigTs[i] || sigMs[i]) && isNum(a[i]));
 
@@ -310,24 +442,18 @@ export function computeSignals(data, p, htf) {
     distS[i] = Math.max(tick, ds);
   }
 
-  return {
-    atr: a, atr_pct: atrPct, atr_rank: atrRank, vol_extrem: volExtrem, atr_ratio: atrRatio,
-    adx, er, kama, kama_slope: kamaSlope, regime,
-    htf_state: htfState, htf_bull: htfBull, htf_bear: htfBear, htf_ema: hEma, htf_active: htfActive,
-    last_ph: lastPhArr, last_pl: lastPlArr, bos_up: bosUp, bos_dn: bosDn,
-    sweep_low: sweepLow, sweep_high: sweepHigh, mr_sweep_low: mrSweepLow, mr_sweep_high: mrSweepHigh,
-    bull_struct: bullStruct, bear_struct: bearStruct, fvg_up: fvgUp, fvg_dn: fvgDn,
-    mz, zp, sqz_on: sqzOn, rvol, vol_avail: volAvail, clv,
-    score_tl: scoreTl, score_ts: scoreTs, score_ml: scoreMl, score_ms: scoreMs,
-    score_long: scoreLong, score_short: scoreShort,
+  const out = { ...core };
+  delete out._trig_tl; delete out._trig_ts; delete out._cs_raw;
+  return Object.assign(out, {
+    sess_ok: sessOk, wick_l: wickL, wick_s: wickS, spread_est: spreadEst, spread_bad: spreadBad,
+    thr_long: thrL, thr_short: thrS,
     sig_tl: sigTl, sig_ts: sigTs, sig_ml: sigMl, sig_ms: sigMs,
     long_sig: longSig, short_sig: shortSig, dist_l: distL, dist_s: distS,
-    pillars_long: { reg: P.regTl, htf: P.htfTl, str: P.strTl, mom: P.momTl, vol: P.volL, vlt: P.vltTl },
-    pillars_short: { reg: P.regTs, htf: P.htfTs, str: P.strTs, mom: P.momTs, vol: P.volS, vlt: P.vltTs },
-    pillars_mr_long: { reg: P.regM, htf: P.htfMl, str: P.strMl, mom: P.extMl, vol: P.volL, vlt: P.vltM },
-    pillars_mr_short: { reg: P.regM, htf: P.htfMs, str: P.strMs, mom: P.extMs, vol: P.volS, vlt: P.vltM },
-    max_pts: maxPts,
-  };
+  });
+}
+
+export function computeSignals(data, p, htf) {
+  return finalizeSignals(computeCore(data, p, htf), data, p, htf);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -364,6 +490,16 @@ export function simulate(data, S, p, commissionPct, slippagePct) {
   let tp1Hit = false, tp2Hit = false;
   let grossR = 0, remFrac = 0;
   let trade = null;
+  // Salidas alternativas (por defecto: clásico, idéntico al indicador original)
+  const classic = p.exit_mode === EXIT_MODES[0];
+  const trailAll = p.exit_mode === EXIT_MODES[2];
+  const levCap = isInvest(p) ? Math.min(p.max_lev, 1.0) : p.max_lev;
+  let trailOn = false, trailMoved = false;
+  let hiSince = -Infinity, loSince = Infinity;   // extremos desde la entrada (MAE/MFE y Chandelier)
+  const excursion = () => ({
+    mfe_r: Math.max(0.0, (pos === 1 ? hiSince - entryPx : entryPx - loSince) / riskPx),
+    mae_r: Math.max(0.0, (pos === 1 ? entryPx - loSince : hiSince - entryPx) / riskPx),
+  });
 
   const fill = (qty, px, d) => qty * (px - fillEntry) * d - qty * px * comm;
 
@@ -372,10 +508,24 @@ export function simulate(data, S, p, commissionPct, slippagePct) {
     if (pos !== 0 && i > entryBar) {
       const d = pos;
       let closed = false, px = 0.0, why = '', market = false;
+      // Trailing ATR (Chandelier): con datos hasta la vela ANTERIOR (sin mirar el futuro).
+      // Se activa cuando la excursión a favor alcanza trail_act_r × R.
+      if (!classic) {
+        const fav = d === 1 ? hiSince : loSince;
+        const justOn = !trailOn && d * (fav - entryPx) >= p.trail_act_r * riskPx;
+        if (justOn) trailOn = true;
+        if (trailOn && isNum(atr_[i - 1])) {
+          const cand = fav - d * p.trail_atr * atr_[i - 1];
+          if (d === 1 ? cand > sl : cand < sl) { sl = cand; trailMoved = true; }
+        }
+        if (justOn) events.push({ t: t[i], type: 'trail_on', dir: d, price: sl });
+      }
+      if (h[i] > hiSince) hiSince = h[i];
+      if (l[i] < loSince) loSince = l[i];
       const slHit = d === 1 ? l[i] <= sl : h[i] >= sl;
       if (slHit) {
         px = d === 1 ? Math.min(o[i], sl) : Math.max(o[i], sl);
-        why = tp2Hit && p.trail ? 'Stop dinámico' : (tp1Hit && p.be ? 'Breakeven' : 'Stop Loss');
+        why = trailMoved ? 'Trailing ATR' : (tp2Hit && p.trail ? 'Stop dinámico' : (tp1Hit && p.be ? 'Breakeven' : 'Stop Loss'));
         closed = true; market = true;
       } else {
         if (!tp1Hit && (d === 1 ? h[i] >= tp1 : l[i] <= tp1)) {
@@ -388,7 +538,7 @@ export function simulate(data, S, p, commissionPct, slippagePct) {
             const pnl = fill(q, tp1, d);
             cash += pnl; trade.pnl += pnl; trade.commission += q * tp1 * comm; qtyRem -= q;
           }
-          if (p.be) sl = entryPx;
+          if (p.be) sl = classic ? entryPx : (d === 1 ? Math.max(sl, entryPx) : Math.min(sl, entryPx));
           events.push({ t: t[i], type: 'tp1', dir: d, price: tp1 });
         }
         if (tp1Hit && !tp2Hit && (d === 1 ? h[i] >= tp2 : l[i] <= tp2)) {
@@ -405,7 +555,7 @@ export function simulate(data, S, p, commissionPct, slippagePct) {
           events.push({ t: t[i], type: 'tp2', dir: d, price: tp2 });
         }
         if (tp2Hit && (d === 1 ? h[i] >= tp3 : l[i] <= tp3)) { px = tp3; why = 'TP3'; closed = true; }
-        if (!closed && p.time_stop > 0 && !tp1Hit && i - entryBar >= p.time_stop) {
+        if (!closed && p.time_stop > 0 && !tp1Hit && !trailOn && i - entryBar >= p.time_stop) {
           px = c[i]; why = 'Stop temporal'; closed = true; market = true;
         }
         if (!closed && p.inval && (regime[i] === -d || (d === 1 ? shortSig[i] : longSig[i]))) {
@@ -425,6 +575,7 @@ export function simulate(data, S, p, commissionPct, slippagePct) {
           r_net: trade.risk_cash > 0 ? trade.pnl / trade.risk_cash : 0.0,
           ret_pct: trade.pnl / trade.equity_before * 100.0,
           equity_after: cash,
+          ...excursion(),
         });
         trades.push(trade);
         events.push({ t: t[i], type: 'exit', dir: d, price: execPx, reason: why, r: trade.r_net });
@@ -440,19 +591,22 @@ export function simulate(data, S, p, commissionPct, slippagePct) {
       if (dNew !== 0) {
         const dist = dNew === 1 ? S.dist_l[i] : S.dist_s[i];
         const riskCash = cash * p.risk_pct / 100.0;
-        const unitsCap = cash * p.max_lev / c[i];
+        // Invest: nunca más que el efectivo disponible (precio con deslizamiento + comisión)
+        const unitsCap = isInvest(p) ? cash * levCap / (c[i] * (1 + dNew * slip) * (1 + comm)) : cash * levCap / c[i];
         units = Math.min(riskCash / dist, unitsCap);
         pos = dNew;
         entryBar = i;
         entryPx = c[i];
         riskPx = dist;
         sl = entryPx - dNew * dist;
-        tp1 = entryPx + dNew * p.tp1_r * dist;
-        tp2 = entryPx + dNew * p.tp2_r * dist;
-        tp3 = entryPx + dNew * p.tp3_r * dist;
+        tp1 = trailAll ? NaN : entryPx + dNew * p.tp1_r * dist;
+        tp2 = classic ? entryPx + dNew * p.tp2_r * dist : NaN;
+        tp3 = classic ? entryPx + dNew * p.tp3_r * dist : NaN;
         fillEntry = entryPx * (1 + dNew * slip);
         qtyRem = units;
         tp1Hit = tp2Hit = false;
+        trailOn = trailMoved = false;
+        hiSince = -Infinity; loSince = Infinity;
         grossR = 0.0;
         remFrac = 1.0;
         const isTrend = dNew === 1 ? !!S.sig_tl[i] : !!S.sig_ts[i];
@@ -491,6 +645,7 @@ export function simulate(data, S, p, commissionPct, slippagePct) {
     openTrade = {
       ...trade, current_sl: sl, tp1_hit: tp1Hit, tp2_hit: tp2Hit, bars: n - 1 - entryBar,
       unrealized: qtyRem * (c[n - 1] - fillEntry) * pos, units_open: qtyRem,
+      trail_on: trailOn, ...(n - 1 > entryBar ? excursion() : { mfe_r: 0.0, mae_r: 0.0 }),
     };
   }
   return { trades, events, levels: lv, in_pos: inPos, equity: eqMtm, open_trade: openTrade, final_cash: cash };
@@ -533,6 +688,9 @@ export function hudSnapshot(data, S, sim, p, htf) {
     score_short: Math.trunc(S.score_short[i]),
     score_kind: isMr ? 'reversión' : 'tendencia',
     min_score: p.min_score,
+    thr_long: S.thr_long[i],
+    thr_short: S.thr_short[i],
+    sess_ok: !!S.sess_ok[i],
     pillars_long: pick(pl),
     pillars_short: pick(ps),
     max_pts: S.max_pts[i],

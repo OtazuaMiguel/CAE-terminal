@@ -4,14 +4,17 @@
    Gráficos: TradingView Lightweight Charts™ v4 (Apache 2.0)
    ════════════════════════════════════════════════════════════════════════ */
 import { ASSETS, ASSETS_BY_KEY, COST_PROFILES, TIMEFRAMES, YEARS_DEFAULT, customAsset } from './config.js';
-import { DEFAULT_PARAMS } from './engine.js';
+import { DEFAULT_PARAMS, ACCOUNT_MODES, EXIT_MODES } from './engine.js';
 import { runAnalysis } from './analysis.js';
 import { getOhlcv, cacheGet, cachePut, cacheClear, cacheInfo } from './data.js';
 import { parseCSV, adaptToTimeframe, fmtStep, medianStep } from './candles.js';
+import { initValidation, renderValidation } from './ui-validation.js';
+import { initScanner } from './ui-scanner.js';
+import { initExec, openTicket } from './ui-exec.js';
 
 const $ = (sel) => document.querySelector(sel);
 const LC = window.LightweightCharts;
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '3.0.0';
 
 const COLORS = {
   up: '#26a69a', down: '#ef5350', blue: '#3d7bfd', accent: '#f0b429', gray: '#787b86',
@@ -19,7 +22,7 @@ const COLORS = {
 };
 const PILLAR_NAMES = { reg: 'Régimen', htf: 'HTF', str: 'Estructura', mom: 'Momentum', vol: 'Volumen', vlt: 'Volatilidad' };
 const PILLAR_MAX = { reg: 20, htf: 15, str: 20, mom: 15, vol: 15, vlt: 15 };
-const REASON_SHORT = { 'Stop Loss': 'SL', 'Breakeven': 'BE', 'Stop dinámico': 'Trail', 'TP3': 'TP3', 'Stop temporal': 'Tiempo', 'Invalidación': 'Inval' };
+const REASON_SHORT = { 'Stop Loss': 'SL', 'Breakeven': 'BE', 'Stop dinámico': 'Trail', 'TP3': 'TP3', 'Stop temporal': 'Tiempo', 'Invalidación': 'Inval', 'Trailing ATR': 'TrailATR' };
 const STORAGE_KEY = 'cae-terminal-settings-v1';
 
 // Parámetros editables (claves = backend/engine.py · Params). scope 'run' = opciones del análisis.
@@ -28,6 +31,23 @@ const PARAM_SCHEMA = [
     { k: 'direction', label: 'Dirección', type: 'select', options: ['Ambas', 'Solo largos', 'Solo cortos'] },
     { k: 'mode', label: 'Familia de setups', type: 'select', options: ['Adaptativo', 'Solo tendencia', 'Solo reversión'] },
     { k: 'min_score', label: 'Puntuación mínima', type: 'number', step: 5, min: 50, max: 100 },
+  ] },
+  { group: 'Modo de cuenta y salidas', fields: [
+    { k: 'account_mode', label: 'Modo de cuenta', type: 'select', options: ACCOUNT_MODES, hint: 'Invest = Trading 212 Invest/ISA (lo único que se opera por API): solo largos, sin apalancamiento, 0 % de comisión + 0,15 % de cambio de divisa.' },
+    { k: 'exit_mode', label: 'Gestión de la salida', type: 'select', options: EXIT_MODES, hint: 'Clásico = el indicador original. Híbrido: TP1 parcial y el resto con trailing ATR. Trailing: sin TP.' },
+    { k: 'trail_act_r', label: 'Trailing: se activa a (R)', type: 'number', step: 0.25, min: 0 },
+    { k: 'trail_atr', label: 'Trailing: distancia (× ATR)', type: 'number', step: 0.25, min: 0.25, hint: 'Chandelier: máximo desde la entrada − N × ATR, calculado con velas cerradas. Solo se mueve a favor.' },
+  ] },
+  { group: 'Microestructura y umbral adaptativo', fields: [
+    { k: 'sess_skip_open', label: 'Saltar velas tras la apertura', type: 'number', step: 1, min: 0, hint: 'Velas a ignorar después de cada hueco de sesión (aperturas de bolsa y lunes). 0 = no.' },
+    { k: 'sess_block', label: 'Horas UTC sin operar', type: 'text', placeholder: 'p. ej. 21-23, 0-1', hint: 'Horas muertas (solo 1H/4H). Rangos inclusivos separados por comas.' },
+    { k: 'wick_max', label: 'Mecha en contra máx. (× ATR)', type: 'number', step: 0.1, min: 0, hint: '0 = desactivado. Orientativo: 0,6. Si la vela de la señal tiene una mecha de rechazo mayor, se penaliza.' },
+    { k: 'spread_max', label: 'Spread implícito máx. (× ATR)', type: 'number', step: 0.05, min: 0, hint: '0 = desactivado. Estimador de Corwin-Schultz (sesgado al alza por la volatilidad): orientativo 0,35.' },
+    { k: 'pen_pts', label: 'Penalización (pts de umbral)', type: 'number', step: 1, min: 0, hint: 'Puntos que se suman al umbral por cada filtro (mecha o spread) que salta.' },
+    { k: 'thr_adapt', label: 'Umbral adaptativo', type: 'checkbox', hint: 'Sube el umbral con volatilidad alta y lo ajusta según la fuerza de la tendencia superior (HTF).' },
+    { k: 'thr_vol_rank', label: 'Percentil ATR para subirlo', type: 'number', step: 5, min: 0, max: 100 },
+    { k: 'thr_vol_add', label: 'Puntos extra con vol. alta', type: 'number', step: 1, min: 0 },
+    { k: 'thr_htf_adj', label: 'Ajuste por HTF (± pts)', type: 'number', step: 1, min: 0, hint: 'A favor de la HTF el umbral baja; en contra sube.' },
   ] },
   { group: 'Régimen y temporalidad superior', fields: [
     { k: 'adx_trend', label: 'ADX mínimo tendencia', type: 'number', step: 1 },
@@ -262,7 +282,9 @@ function createMainCharts() {
   const fixed0to100 = () => ({ priceRange: { minValue: 0, maxValue: 100 } });
   s.scoreLong.applyOptions({ autoscaleInfoProvider: fixed0to100 });
   s.scoreShort.applyOptions({ autoscaleInfoProvider: fixed0to100 });
-  s.threshold = null;
+  const thrLine = (color) => score.addLineSeries({ color, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, lineType: LC.LineType.WithSteps, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false, autoscaleInfoProvider: fixed0to100 });
+  s.thrLong = thrLine(hexA(COLORS.up, 0.75));
+  s.thrShort = thrLine(hexA(COLORS.down, 0.75));
   state.series = s;
 
   syncTimeScales(main, score);
@@ -352,8 +374,8 @@ function renderChart(d) {
   ['entry', 'sl', 'tp1', 'tp2', 'tp3'].forEach((k) => s[k].setData(levelData(t, d.series[k], lvColors[k])));
   s.scoreLong.setData(lineData(t, d.series.score_long));
   s.scoreShort.setData(lineData(t, d.series.score_short));
-  if (s.threshold) s.scoreLong.removePriceLine(s.threshold);
-  s.threshold = s.scoreLong.createPriceLine({ price: d.params.min_score, color: COLORS.accent, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: true, title: 'umbral' });
+  s.thrLong.setData(lineData(t, d.series.thr_long));
+  s.thrShort.setData(lineData(t, d.series.thr_short));
 
   // Marcadores de entradas, tomas parciales y salidas
   const markers = [];
@@ -361,6 +383,8 @@ function renderChart(d) {
     const long = e.dir === 1;
     if (e.type === 'entry') {
       markers.push({ time: e.t, position: long ? 'belowBar' : 'aboveBar', color: long ? COLORS.up : COLORS.down, shape: long ? 'arrowUp' : 'arrowDown', text: `${long ? 'L' : 'S'} ${e.score}` });
+    } else if (e.type === 'trail_on') {
+      markers.push({ time: e.t, position: long ? 'belowBar' : 'aboveBar', color: COLORS.accent, shape: 'circle', text: 'Trail' });
     } else if (e.type === 'tp1' || e.type === 'tp2') {
       markers.push({ time: e.t, position: long ? 'aboveBar' : 'belowBar', color: hexA(COLORS.up, 0.9), shape: 'circle', text: e.type.toUpperCase() });
     } else if (e.type === 'exit') {
@@ -376,16 +400,18 @@ function renderChart(d) {
   const ot = d.hud.open_trade;
   if (ot) {
     const add = (price, color, title, style = LC.LineStyle.Solid) => state.priceLines.push(s.candles.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title }));
+    const ok = (x) => x != null && isFinite(x);
     add(ot.signal_price, '#9aa0ad', 'Entrada', LC.LineStyle.Dashed);
-    add(ot.current_sl, COLORS.down, 'SL');
-    if (!ot.tp1_hit) add(ot.tp1, hexA(COLORS.up, 0.7), 'TP1', LC.LineStyle.Dotted);
-    if (!ot.tp2_hit) add(ot.tp2, hexA(COLORS.up, 0.85), 'TP2', LC.LineStyle.Dashed);
-    add(ot.tp3, COLORS.up, 'TP3');
+    add(ot.current_sl, ot.trail_on ? COLORS.accent : COLORS.down, ot.trail_on ? 'Trailing' : 'SL');
+    if (!ot.tp1_hit && ok(ot.tp1)) add(ot.tp1, hexA(COLORS.up, 0.7), 'TP1', LC.LineStyle.Dotted);
+    if (!ot.tp2_hit && ok(ot.tp2)) add(ot.tp2, hexA(COLORS.up, 0.85), 'TP2', LC.LineStyle.Dashed);
+    if (ok(ot.tp3)) add(ot.tp3, COLORS.up, 'TP3');
   }
 
-  const n = t.length;
-  state.charts.main.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 260), to: n + 6 });
-  $('#scoreKind').textContent = `· la puntuación mostrada es la del setup que permite el régimen en cada vela`;
+  fitMainChart();
+  // Si el análisis se lanzó con otra pestaña visible, el gráfico mide 0 px: se reencuadra al mostrarlo
+  state.chartNeedsFit = !$('#tab-chart').classList.contains('active');
+  $('#scoreKind').textContent = `· la puntuación mostrada es la del setup que permite el régimen en cada vela${d.params.thr_adapt || d.params.wick_max > 0 || d.params.spread_max > 0 ? ' · el umbral varía (adaptativo / penalizaciones)' : ''}`;
   renderLegend(null);
 }
 
@@ -400,7 +426,7 @@ function renderLegend(i) {
   $('#legend').innerHTML = `
     <div class="l1">${d.meta.asset} · ${d.meta.tf} <span class="muted" style="font-weight:400">· ${d.meta.source} · UTC</span></div>
     <div>${fmt.date(c.t[i])} &nbsp;O <span class="v">${fmt.price(c.o[i])}</span> H <span class="v">${fmt.price(c.h[i])}</span> L <span class="v">${fmt.price(c.l[i])}</span> C <span class="v">${fmt.price(c.c[i])}</span> <span class="${chg >= 0 ? 'up' : 'dn'}">${fmt.pct(chg)}</span></div>
-    <div>Régimen <span style="color:${COLORS.regime[String(reg)]}">${regTxt}</span> · Score L <span class="up">${d.series.score_long[i] ?? '—'}</span> / S <span class="dn">${d.series.score_short[i] ?? '—'}</span> · ADX <span class="v">${fmt.num(d.series.adx[i], 1)}</span></div>`;
+    <div>Régimen <span style="color:${COLORS.regime[String(reg)]}">${regTxt}</span> · Score L <span class="up">${d.series.score_long[i] ?? '—'}</span>/${d.series.thr_long[i] ?? '—'} · S <span class="dn">${d.series.score_short[i] ?? '—'}</span>/${d.series.thr_short[i] ?? '—'} · ADX <span class="v">${fmt.num(d.series.adx[i], 1)}</span></div>`;
 }
 
 // ═════════════════════════ HUD ═════════════════════════
@@ -416,7 +442,8 @@ function pillarBars(p, maxPts) {
 function renderHUD(d) {
   const h = d.hud;
   const regCol = COLORS.regime[String(h.regime)];
-  const scoreCol = (s) => (s >= h.min_score ? COLORS.up : s >= h.min_score - 15 ? COLORS.accent : '#7d8699');
+  const scoreCol = (s, thr) => (s >= thr ? COLORS.up : s >= thr - 15 ? COLORS.accent : '#7d8699');
+  const thrL = h.thr_long == null ? h.min_score : h.thr_long, thrS = h.thr_short == null ? h.min_score : h.thr_short;
   const htfCol = h.htf_text === 'ALCISTA' ? COLORS.up : h.htf_text === 'BAJISTA' ? COLORS.down : '#9e9e9e';
   const ot = h.open_trade;
   const statusCol = ot ? (ot.dir === 1 ? COLORS.up : COLORS.down) : (h.regime >= 2 ? COLORS.orange || '#ff9800' : '#9e9e9e');
@@ -426,7 +453,8 @@ function renderHUD(d) {
       <tr><td>Dirección · setup</td><td style="color:${ot.dir === 1 ? COLORS.up : COLORS.down}">${ot.dir === 1 ? 'LARGO' : 'CORTO'} · ${ot.setup}</td></tr>
       <tr><td>Entrada (${fmt.date(ot.entry_time)})</td><td>${fmt.price(ot.signal_price)}</td></tr>
       <tr><td>Stop actual</td><td class="neg">${fmt.price(ot.current_sl)}</td></tr>
-      <tr><td>TP1 · TP2 · TP3</td><td>${ot.tp1_hit ? '✓' : fmt.price(ot.tp1)} · ${ot.tp2_hit ? '✓' : fmt.price(ot.tp2)} · ${fmt.price(ot.tp3)}</td></tr>
+      <tr><td>${ot.trail_on ? 'Trailing ATR' : 'TP1 · TP2 · TP3'}</td><td>${ot.trail_on ? '<span class="warnc">activo</span>' : `${ot.tp1_hit ? '✓' : fmt.price(ot.tp1)} · ${ot.tp2_hit ? '✓' : fmt.price(ot.tp2)} · ${fmt.price(ot.tp3)}`}</td></tr>
+      <tr><td>MFE · MAE hasta ahora</td><td><span class="pos">${fmt.r(ot.mfe_r)}</span> · <span class="neg">${fmt.num(-ot.mae_r, 2)}R</span></td></tr>
       <tr><td>Tamaño (abierto)</td><td>${fmt.units(ot.units_open)} uds · ${fmt.num(ot.leverage, 2)}x</td></tr>
       <tr><td>Riesgo inicial</td><td>${fmt.money(ot.risk_cash)}</td></tr>
       <tr><td>P&L latente</td><td class="${cls(ot.unrealized)}">${fmt.money(ot.unrealized)}</td></tr>
@@ -438,8 +466,8 @@ function renderHUD(d) {
     <div class="hud-title"><span class="sym">${d.meta.asset}</span><span class="tf">${d.meta.tf} · HTF ${h.htf}</span></div>
     <div class="regime-badge" style="color:${regCol};background:${hexA(regCol, 0.08)}">● ${h.regime_text}<small>ADX ${fmt.num(h.adx, 1)}</small></div>
     <div class="scores">
-      <div class="score-box"><div class="lbl">Score largo · ${h.score_kind}</div><div class="num" style="color:${scoreCol(h.score_long)}">${h.score_long}<small>/100</small></div><div class="pillars">${pillarBars(h.pillars_long, h.max_pts)}</div></div>
-      <div class="score-box"><div class="lbl">Score corto · ${h.score_kind}</div><div class="num" style="color:${scoreCol(h.score_short)}">${h.score_short}<small>/100</small></div><div class="pillars">${pillarBars(h.pillars_short, h.max_pts)}</div></div>
+      <div class="score-box"><div class="lbl">Score largo · ${h.score_kind}</div><div class="num" style="color:${scoreCol(h.score_long, thrL)}">${h.score_long}<small>/100</small></div><div class="thr">umbral efectivo ${fmt.num(thrL, 0)}</div><div class="pillars">${pillarBars(h.pillars_long, h.max_pts)}</div></div>
+      <div class="score-box"><div class="lbl">Score corto · ${h.score_kind}</div><div class="num" style="color:${scoreCol(h.score_short, thrS)}">${h.score_short}<small>/100</small></div><div class="thr">${d.params.account_mode.startsWith('Invest') ? 'modo Invest: sin cortos' : `umbral efectivo ${fmt.num(thrS, 0)}`}</div><div class="pillars">${pillarBars(h.pillars_short, h.max_pts)}</div></div>
     </div>
     <div class="status-pill" style="color:${statusCol}">${h.status}</div>
     <div class="hud-section"><h4>Contexto · última vela cerrada (${fmt.date(h.time)} UTC)</h4>
@@ -450,6 +478,8 @@ function renderHUD(d) {
         <tr><td>Volumen relativo</td><td>${h.rvol == null ? 'N/D' : fmt.num(h.rvol, 2) + 'x'}</td></tr>
         <tr><td>Momentum normalizado</td><td class="${cls(h.momentum_z)}">${fmt.num(h.momentum_z, 2)}σ</td></tr>
         <tr><td>Último cierre</td><td>${fmt.price(h.close)}</td></tr>
+        <tr><td>Sesión / horario</td><td class="${h.sess_ok ? '' : 'warnc'}">${h.sess_ok ? 'operable' : 'filtrada (apertura u hora muerta)'}</td></tr>
+        <tr><td>Cuenta · salida</td><td>${d.params.account_mode.split(' ')[0]} · ${d.params.exit_mode.split(' ')[0]}</td></tr>
       </table></div>
     <div class="hud-section"><h4>Posición</h4>${posHtml}</div>
     <div class="hud-section"><h4>Última señal</h4>${ls ? `<div class="small"><span style="color:${ls.dir === 1 ? COLORS.up : COLORS.down}">${ls.dir === 1 ? '▲ COMPRA' : '▼ VENTA'}</span> · ${ls.setup} · score ${ls.score} · ${fmt.date(ls.t)} a ${fmt.price(ls.price)}</div>` : '<div class="muted small">Ninguna en el histórico.</div>'}</div>
@@ -612,14 +642,15 @@ function renderBreakdown(b) {
 }
 
 function renderTrades(trades) {
-  const head = '<thead><tr><th>#</th><th>Dir.</th><th>Setup</th><th>Score</th><th>Entrada (UTC)</th><th>Precio</th><th>Stop</th><th>TP3</th><th>Salida (UTC)</th><th>Motivo</th><th>Velas</th><th>R neto</th><th>P&L</th><th>% cuenta</th></tr></thead>';
+  const head = '<thead><tr><th>#</th><th>Dir.</th><th>Setup</th><th>Score</th><th>Entrada (UTC)</th><th>Precio</th><th>Stop</th><th>TP3</th><th>Salida (UTC)</th><th>Motivo</th><th>Velas</th><th>MAE</th><th>MFE</th><th>R neto</th><th>P&L</th><th>% cuenta</th></tr></thead>';
   const rows = trades.slice().reverse().map((t) => `<tr data-id="${t.id}">
     <td>${t.id}</td><td class="txt" style="color:${t.dir === 1 ? COLORS.up : COLORS.down}">${t.dir === 1 ? 'Largo' : 'Corto'}</td>
     <td class="txt">${t.setup}</td><td>${t.score}</td><td>${fmt.date(t.entry_time)}</td><td>${fmt.price(t.entry_price)}</td>
-    <td>${fmt.price(t.sl)}</td><td>${fmt.price(t.tp3)}</td><td>${fmt.date(t.exit_time)}</td>
+    <td>${fmt.price(t.sl)}</td><td>${t.tp3 == null ? '—' : fmt.price(t.tp3)}</td><td>${fmt.date(t.exit_time)}</td>
     <td class="txt">${t.reason}${t.tp2_hit ? ' · TP2✓' : t.tp1_hit ? ' · TP1✓' : ''}</td><td>${t.bars}</td>
+    <td class="neg">${t.mae_r == null ? '—' : fmt.num(-t.mae_r, 2)}</td><td class="pos">${t.mfe_r == null ? '—' : fmt.num(t.mfe_r, 2)}</td>
     <td class="${cls(t.r_net)}">${fmt.r(t.r_net)}</td><td class="${cls(t.pnl)}">${fmt.money(t.pnl)}</td><td class="${cls(t.ret_pct)}">${fmt.pct(t.ret_pct)}</td></tr>`).join('');
-  $('#tradesTable').innerHTML = head + '<tbody>' + (rows || '<tr><td colspan="14" class="muted" style="text-align:center">Sin operaciones cerradas</td></tr>') + '</tbody>';
+  $('#tradesTable').innerHTML = head + '<tbody>' + (rows || '<tr><td colspan="16" class="muted" style="text-align:center">Sin operaciones cerradas</td></tr>') + '</tbody>';
   $('#tradesTable tbody').onclick = (ev) => {
     const tr = ev.target.closest('tr[data-id]');
     if (!tr) return;
@@ -641,7 +672,44 @@ function switchTab(name) {
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${name}`));
   if (name === 'bt') fitBtCharts();
+  if (name === 'chart' && state.chartNeedsFit) {
+    state.chartNeedsFit = false;
+    [0, 120].forEach((ms) => setTimeout(fitMainChart, ms));
+  }
 }
+
+function fitMainChart() {
+  if (!state.data || !state.charts.main) return;
+  const n = state.data.candles.t.length;
+  state.charts.main.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 260), to: n + 6 });
+}
+
+// ═════════════════════════ Contexto compartido con escáner, validación y ejecución ═════════════════════════
+function getParams() {
+  const params = {};
+  PARAM_SCHEMA.forEach((g) => g.fields.forEach((f) => { if (!f.scope) params[f.k] = state.settings[f.k]; }));
+  return params;
+}
+function getDataSettings() {
+  const st = state.settings;
+  return { proxyUrl: st.proxyUrl, twelveKey: st.twelveKey, usePublicProxies: st.usePublicProxies !== false };
+}
+function openAsset(key, tf) {
+  if (ASSETS_BY_KEY[key]) $('#asset').value = key;
+  else { $('#asset').value = 'CUSTOM'; $('#customTicker').value = key; }
+  toggleCustom();
+  updateCostPlaceholders();
+  setTf(tf);
+  switchTab('chart');
+  run();
+}
+function notify(title, body) {
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') new Notification(title, { body });
+  } catch { /* sin notificaciones */ }
+  alertBar(`${escapeHtml(title)} · ${escapeHtml(body)}`, 'warn');
+}
+const uiCtx = { $, el, fmt, cls, escapeHtml, alertBar, setStatus, state, COLORS, getParams, getDataSettings, openAsset, switchTab, notify, openTicket: (key, tf) => openTicket(key, tf) };
 
 // Las curvas se crean con la pestaña oculta (tamaño 0): se reajustan cuando ya tienen tamaño real
 function fitBtCharts() {
@@ -670,8 +738,7 @@ async function run() {
   localStorage.setItem('cae-asset', assetKey);
   localStorage.setItem('cae-tf', state.tf);
   localStorage.setItem('cae-custom', custom);
-  const params = {};
-  PARAM_SCHEMA.forEach((g) => g.fields.forEach((f) => { if (!f.scope) params[f.k] = state.settings[f.k]; }));
+  const params = getParams();
   const st = state.settings;
   const years = Number(st.years) || YEARS_DEFAULT[state.tf];
 
@@ -689,7 +756,7 @@ async function run() {
       warnings = [...state.csv.warnings, ...r.warnings];
     } else {
       setLoading('Cargando datos…');
-      const r = await getOhlcv(asset, state.tf, { years, proxyUrl: st.proxyUrl, twelveKey: st.twelveKey, usePublicProxies: st.usePublicProxies !== false }, setLoading);
+      const r = await getOhlcv(asset, state.tf, { years, ...getDataSettings() }, setLoading);
       ({ data, source } = r);
       warnings = r.warnings;
     }
@@ -699,9 +766,11 @@ async function run() {
       tf: state.tf, params, oosPct: st.oos_pct ?? 30, mcSims: st.mc_sims ?? 5000, source, warnings, years: assetKey === 'CSV' ? null : years,
     });
     state.data = js;
+    state.raw = { data, asset, tf: state.tf, params, comm: js.meta.commission_pct, slip: js.meta.slippage_pct, htf: js.meta.htf };
     renderChart(js);
     renderHUD(js);
     renderBacktest(js);
+    renderValidation(js);
     (js.meta.warnings || []).forEach((w) => alertBar(w, w.startsWith('DATOS SIMULADOS') ? 'error' : 'warn'));
     const m = js.meta;
     $('#srcInfo').textContent = `${m.source} · ${m.bars.toLocaleString('es-ES')} velas · ${fmt.date(m.start, false)} → ${fmt.date(m.end, false)}`;
@@ -813,6 +882,9 @@ async function init() {
   if (state.csv && localStorage.getItem('cae-asset') === 'CSV') { $('#asset').value = 'CSV'; toggleCustom(); }
   buildSettingsForm();
   createMainCharts();
+  initValidation(uiCtx);
+  initScanner(uiCtx);
+  initExec(uiCtx);
 
   $('#asset').onchange = () => { toggleCustom(); updateCostPlaceholders(); };
   $('#customTicker').addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });

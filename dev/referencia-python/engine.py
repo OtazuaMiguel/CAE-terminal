@@ -26,6 +26,34 @@ from numpy.lib.stride_tricks import sliding_window_view
 # ═════════════════════════════════════════════════════════════════════════════
 # Parámetros (idénticos a los valores por defecto del indicador Pine)
 # ═════════════════════════════════════════════════════════════════════════════
+ACCOUNT_MODES = ("CFD (largos y cortos)", "Invest (solo largos, sin apalancamiento)")
+EXIT_MODES = ("Clásico (TP parciales)", "Híbrido (TP1 + trailing ATR)", "Trailing ATR (sin TP)")
+BASE_SEC = {"4H": 3600, "1D": 14400, "1W": 86400}
+CS_K = 3.0 - 2.0 * math.sqrt(2.0)
+
+
+def parse_hours(txt: str) -> set:
+    """"21-23,0" → conjunto de horas UTC bloqueadas."""
+    import re
+    out: set = set()
+    txt = str(txt or "").strip()
+    if not txt:
+        return out
+    for part in txt.split(","):
+        m = re.match(r"^(\d{1,2})(?:\s*-\s*(\d{1,2}))?$", part.strip())
+        if not m:
+            raise ValueError(f"Horas bloqueadas no válidas: {part.strip()!r}")
+        a = int(m.group(1))
+        b = a if m.group(2) is None else int(m.group(2))
+        if a > 23 or b > 23:
+            raise ValueError("Las horas bloqueadas van de 0 a 23 (UTC)")
+        if a <= b:
+            out.update(range(a, b + 1))
+        else:
+            out.update(range(a, 24))
+            out.update(range(0, b + 1))
+    return out
+
 
 
 @dataclass
@@ -87,6 +115,24 @@ class Params:
     # Costes (% por lado). None = perfil por defecto de la clase de activo
     commission_pct: float | None = None
     slippage_pct: float | None = None
+    # ⑦ Modo de cuenta
+    account_mode: str = "CFD (largos y cortos)"   # · Invest (solo largos, sin apalancamiento)
+    # ⑧ Salidas
+    exit_mode: str = "Clásico (TP parciales)"     # · Híbrido (TP1 + trailing ATR) · Trailing ATR (sin TP)
+    trail_act_r: float = 1.5
+    trail_atr: float = 3.0
+    # ⑨ Microestructura
+    sess_skip_open: int = 0
+    sess_block: str = ""
+    wick_max: float = 0.0
+    spread_max: float = 0.0
+    spread_len: int = 20
+    pen_pts: int = 10
+    # ⑩ Umbral adaptativo
+    thr_adapt: bool = False
+    thr_vol_rank: float = 80.0
+    thr_vol_add: int = 5
+    thr_htf_adj: int = 5
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "Params":
@@ -122,9 +168,20 @@ class Params:
             raise ValueError("El riesgo por operación debe estar entre 0.05% y 5%")
         if self.bb_mult <= 1.0:
             raise ValueError("Bollinger · desviaciones debe ser > 1")
-        for name in ("atr_len", "adx_len", "er_len", "piv_len", "mom_len", "sig_len", "bb_len", "rvol_len", "atr_fast", "atr_slow", "range_len", "sl_look", "vol_plen", "htf_len", "slope_len"):
+        for name in ("atr_len", "adx_len", "er_len", "piv_len", "mom_len", "sig_len", "bb_len", "rvol_len", "atr_fast", "atr_slow", "range_len", "sl_look", "vol_plen", "htf_len", "slope_len", "spread_len"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} debe ser ≥ 1")
+        if self.account_mode not in ACCOUNT_MODES:
+            raise ValueError("account_mode no válido")
+        if self.exit_mode not in EXIT_MODES:
+            raise ValueError("exit_mode no válido")
+        if self.account_mode == ACCOUNT_MODES[1] and self.direction == "Solo cortos":
+            raise ValueError("En modo Invest (solo largos) no se puede elegir «Solo cortos».")
+        if not (self.trail_act_r >= 0 and self.trail_atr > 0):
+            raise ValueError("Trailing: activación ≥ 0R y múltiplo de ATR > 0")
+        if min(self.sess_skip_open, self.wick_max, self.spread_max, self.pen_pts, self.thr_vol_add, self.thr_htf_adj) < 0:
+            raise ValueError("Los filtros no admiten valores negativos")
+        parse_hours(self.sess_block)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -537,14 +594,59 @@ def compute_signals(df: pd.DataFrame, p: Params, htf: str) -> dict:
         else:
             gate_l = gate_s = np.ones(n, bool)
         dir_l = p.direction != "Solo cortos"
-        dir_s = p.direction != "Solo largos"
+        dir_s = p.direction != "Solo largos" and p.account_mode != ACCOUNT_MODES[1]
         use_trend = p.mode != "Solo reversión"
         use_mr = p.mode != "Solo tendencia"
 
-        sig_tl = use_trend & (regime == 1) & trig_tl & gate_l & (score_tl >= p.min_score)
-        sig_ts = use_trend & (regime == -1) & trig_ts & gate_s & (score_ts >= p.min_score)
-        sig_ml = use_mr & (regime == 0) & mr_sweep_low & gate_l & (score_ml >= p.min_score)
-        sig_ms = use_mr & (regime == 0) & mr_sweep_high & gate_s & (score_ms >= p.min_score)
+        # 9a · Sesiones (solo intradía)
+        t_s = to_epoch_s(df.index)
+        base_sec = BASE_SEC.get(htf, 86400)
+        blocked = parse_hours(p.sess_block)
+        sess_ok = np.ones(n, bool)
+        if base_sec < 86400:
+            since = 0
+            for i in range(n):
+                since = 0 if (i == 0 or (t_s[i] - t_s[i - 1]) > 1.5 * base_sec) else since + 1
+                hour = int((t_s[i] % 86400) // 3600)
+                sess_ok[i] = since >= p.sess_skip_open and hour not in blocked
+        # 9b · Mecha en contra y spread implícito (Corwin-Schultz)
+        wick_l = (p.wick_max > 0) & ((h - np.maximum(o, c)) > p.wick_max * a)
+        wick_s = (p.wick_max > 0) & ((np.minimum(o, c) - l) > p.wick_max * a)
+        cs_raw = np.full(n, np.nan)
+        for i in range(1, n):
+            if not (l[i] > 0 and l[i - 1] > 0):
+                continue
+            r0 = math.log(h[i] / l[i])
+            r1 = math.log(h[i - 1] / l[i - 1])
+            beta = r0 * r0 + r1 * r1
+            g = math.log(max(h[i], h[i - 1]) / min(l[i], l[i - 1]))
+            gamma = g * g
+            alpha = (math.sqrt(2.0 * beta) - math.sqrt(beta)) / CS_K - math.sqrt(gamma / CS_K)
+            ea = math.exp(alpha)
+            cs_raw[i] = max(0.0, 2.0 * (ea - 1.0) / (1.0 + ea))
+        spread_est = sma(cs_raw, p.spread_len)
+        spread_bad = (p.spread_max > 0) & (spread_est * c > p.spread_max * a)
+        # 9c · Umbral efectivo
+        thr_l = np.empty(n)
+        thr_s = np.empty(n)
+        for i in range(n):
+            base = p.min_score
+            adj_l = adj_s = 0
+            if p.thr_adapt:
+                if atr_rank[i] >= p.thr_vol_rank:
+                    base += p.thr_vol_add
+                if htf_active:
+                    hs = htf_state[i]
+                    adj_l = -p.thr_htf_adj if hs == 1 else (p.thr_htf_adj if hs == -1 else 0)
+                    adj_s = -p.thr_htf_adj if hs == -1 else (p.thr_htf_adj if hs == 1 else 0)
+            pen_both = p.pen_pts if spread_bad[i] else 0
+            thr_l[i] = base + adj_l + pen_both + (p.pen_pts if wick_l[i] else 0)
+            thr_s[i] = base + adj_s + pen_both + (p.pen_pts if wick_s[i] else 0)
+
+        sig_tl = use_trend & (regime == 1) & trig_tl & gate_l & sess_ok & (score_tl >= thr_l)
+        sig_ts = use_trend & (regime == -1) & trig_ts & gate_s & sess_ok & (score_ts >= thr_s)
+        sig_ml = use_mr & (regime == 0) & mr_sweep_low & gate_l & sess_ok & (score_ml >= thr_l)
+        sig_ms = use_mr & (regime == 0) & mr_sweep_high & gate_s & sess_ok & (score_ms >= thr_s)
         long_sig = dir_l & (sig_tl | sig_ml) & ~np.isnan(a)
         short_sig = dir_s & (sig_ts | sig_ms) & ~np.isnan(a)
 
@@ -577,6 +679,8 @@ def compute_signals(df: pd.DataFrame, p: Params, htf: str) -> dict:
         score_long=score_long, score_short=score_short,
         sig_tl=sig_tl, sig_ts=sig_ts, sig_ml=sig_ml, sig_ms=sig_ms,
         long_sig=long_sig, short_sig=short_sig, dist_l=dist_l, dist_s=dist_s,
+        sess_ok=sess_ok, wick_l=wick_l, wick_s=wick_s, spread_est=spread_est, spread_bad=spread_bad,
+        thr_long=thr_l, thr_short=thr_s,
         pillars_long=dict(reg=p_reg_tl, htf=p_htf_tl, str=p_str_tl, mom=p_mom_tl, vol=p_vol_l, vlt=p_vlt_tl),
         pillars_short=dict(reg=p_reg_ts, htf=p_htf_ts, str=p_str_ts, mom=p_mom_ts, vol=p_vol_s, vlt=p_vlt_ts),
         pillars_mr_long=dict(reg=p_reg_m, htf=p_htf_ml, str=p_str_ml, mom=p_ext_ml, vol=p_vol_l, vlt=p_vlt_m),
@@ -642,6 +746,17 @@ def simulate(df: pd.DataFrame, S: dict, p: Params, commission_pct: float, slippa
     tp1_hit = tp2_hit = False
     gross_r = rem_frac = 0.0
     trade: dict = {}
+    classic = p.exit_mode == EXIT_MODES[0]
+    trail_all = p.exit_mode == EXIT_MODES[2]
+    lev_cap = min(p.max_lev, 1.0) if p.account_mode == ACCOUNT_MODES[1] else p.max_lev
+    trail_on = trail_moved = False
+    hi_since, lo_since = -math.inf, math.inf
+
+    def _excursion(d: int) -> dict:
+        return {
+            "mfe_r": max(0.0, ((hi_since - entry_px) if d == 1 else (entry_px - lo_since)) / risk_px),
+            "mae_r": max(0.0, ((entry_px - lo_since) if d == 1 else (hi_since - entry_px)) / risk_px),
+        }
 
     def _fill(qty: float, px: float, d: int) -> float:
         """P&L de cerrar qty a px (descontando la comisión de esa salida)."""
@@ -655,10 +770,26 @@ def simulate(df: pd.DataFrame, S: dict, p: Params, commission_pct: float, slippa
             px = 0.0
             why = ""
             market = False
+            if not classic:
+                fav = hi_since if d == 1 else lo_since
+                just_on = (not trail_on) and d * (fav - entry_px) >= p.trail_act_r * risk_px
+                if just_on:
+                    trail_on = True
+                if trail_on and not np.isnan(atr_[i - 1]):
+                    cand = fav - d * p.trail_atr * atr_[i - 1]
+                    if (cand > sl) if d == 1 else (cand < sl):
+                        sl = cand
+                        trail_moved = True
+                if just_on:
+                    events.append({"t": int(t[i]), "type": "trail_on", "dir": d, "price": sl})
+            if h[i] > hi_since:
+                hi_since = h[i]
+            if l[i] < lo_since:
+                lo_since = l[i]
             sl_hit = l[i] <= sl if d == 1 else h[i] >= sl
             if sl_hit:
                 px = min(o[i], sl) if d == 1 else max(o[i], sl)
-                why = "Stop dinámico" if (tp2_hit and p.trail) else ("Breakeven" if (tp1_hit and p.be) else "Stop Loss")
+                why = "Trailing ATR" if trail_moved else ("Stop dinámico" if (tp2_hit and p.trail) else ("Breakeven" if (tp1_hit and p.be) else "Stop Loss"))
                 closed = True
                 market = True
             else:
@@ -675,7 +806,7 @@ def simulate(df: pd.DataFrame, S: dict, p: Params, commission_pct: float, slippa
                         trade["commission"] += q * tp1 * comm
                         qty_rem -= q
                     if p.be:
-                        sl = entry_px
+                        sl = entry_px if classic else (max(sl, entry_px) if d == 1 else min(sl, entry_px))
                     events.append({"t": int(t[i]), "type": "tp1", "dir": d, "price": tp1})
                 if tp1_hit and not tp2_hit and (h[i] >= tp2 if d == 1 else l[i] <= tp2):
                     tp2_hit = True
@@ -694,7 +825,7 @@ def simulate(df: pd.DataFrame, S: dict, p: Params, commission_pct: float, slippa
                     events.append({"t": int(t[i]), "type": "tp2", "dir": d, "price": tp2})
                 if tp2_hit and (h[i] >= tp3 if d == 1 else l[i] <= tp3):
                     px, why, closed = tp3, "TP3", True
-                if not closed and p.time_stop > 0 and not tp1_hit and i - entry_bar >= p.time_stop:
+                if not closed and p.time_stop > 0 and not tp1_hit and not trail_on and i - entry_bar >= p.time_stop:
                     px, why, closed, market = c[i], "Stop temporal", True, True
                 if not closed and p.inval and (regime[i] == -d or (short_sig[i] if d == 1 else long_sig[i])):
                     px, why, closed, market = c[i], "Invalidación", True, True
@@ -711,6 +842,7 @@ def simulate(df: pd.DataFrame, S: dict, p: Params, commission_pct: float, slippa
                     r_net=trade["pnl"] / trade["risk_cash"] if trade["risk_cash"] > 0 else 0.0,
                     ret_pct=trade["pnl"] / trade["equity_before"] * 100.0,
                     equity_after=cash,
+                    **_excursion(d),
                 )
                 trades.append(trade)
                 events.append({"t": int(t[i]), "type": "exit", "dir": d, "price": exec_px, "reason": why, "r": trade["r_net"]})
@@ -724,19 +856,21 @@ def simulate(df: pd.DataFrame, S: dict, p: Params, commission_pct: float, slippa
             if d_new != 0:
                 dist = float(S["dist_l"][i] if d_new == 1 else S["dist_s"][i])
                 risk_cash = cash * p.risk_pct / 100.0
-                units_cap = cash * p.max_lev / c[i]
+                units_cap = cash * lev_cap / (c[i] * (1 + d_new * slip) * (1 + comm)) if p.account_mode == ACCOUNT_MODES[1] else cash * lev_cap / c[i]
                 units = min(risk_cash / dist, units_cap)
                 pos = d_new
                 entry_bar = i
                 entry_px = c[i]
                 risk_px = dist
                 sl = entry_px - d_new * dist
-                tp1 = entry_px + d_new * p.tp1_r * dist
-                tp2 = entry_px + d_new * p.tp2_r * dist
-                tp3 = entry_px + d_new * p.tp3_r * dist
+                tp1 = math.nan if trail_all else entry_px + d_new * p.tp1_r * dist
+                tp2 = entry_px + d_new * p.tp2_r * dist if classic else math.nan
+                tp3 = entry_px + d_new * p.tp3_r * dist if classic else math.nan
                 fill_entry = entry_px * (1 + d_new * slip)
                 qty_rem = units
                 tp1_hit = tp2_hit = False
+                trail_on = trail_moved = False
+                hi_since, lo_since = -math.inf, math.inf
                 gross_r = 0.0
                 rem_frac = 1.0
                 is_trend = bool(S["sig_tl"][i]) if d_new == 1 else bool(S["sig_ts"][i])
@@ -772,6 +906,7 @@ def simulate(df: pd.DataFrame, S: dict, p: Params, commission_pct: float, slippa
         open_trade.update(
             current_sl=sl, tp1_hit=tp1_hit, tp2_hit=tp2_hit, bars=n - 1 - entry_bar,
             unrealized=qty_rem * (c[-1] - fill_entry) * pos, units_open=qty_rem,
+            trail_on=trail_on, **(_excursion(pos) if n - 1 > entry_bar else {"mfe_r": 0.0, "mae_r": 0.0}),
         )
     return {"trades": trades, "events": events, "levels": lv, "in_pos": in_pos, "equity": eq_mtm,
             "open_trade": open_trade, "final_cash": cash}
@@ -817,6 +952,9 @@ def hud_snapshot(df: pd.DataFrame, S: dict, sim: dict, p: Params, htf: str) -> d
         "score_short": int(S["score_short"][i]),
         "score_kind": "reversión" if is_mr else "tendencia",
         "min_score": p.min_score,
+        "thr_long": float(S["thr_long"][i]),
+        "thr_short": float(S["thr_short"][i]),
+        "sess_ok": bool(S["sess_ok"][i]),
         "pillars_long": {k: float(v[i]) for k, v in pl.items()},
         "pillars_short": {k: float(v[i]) for k, v in ps.items()},
         "max_pts": float(S["max_pts"][i]),
