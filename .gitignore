@@ -1,0 +1,24 @@
+# Sistema operativo y editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# Node (no hace falta para la web; solo si ejecutas las pruebas con Node)
+node_modules/
+npm-debug.log*
+
+# Python (solo para regenerar las fixtures de paridad en dev/)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Datos y claves personales: NUNCA al repositorio público
+*.env
+.env*
+secrets*.json
+mis-datos/
+data_cache/

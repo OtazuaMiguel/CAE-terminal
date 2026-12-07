@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CAE Terminal · Pruebas de paridad</title>
+  <style>
+    body { background: #0a0d13; color: #d1d4dc; font: 13px/1.55 ui-monospace, Consolas, monospace; padding: 24px; }
+    h1 { font: 600 18px system-ui, sans-serif; } h2 { font: 600 14px system-ui, sans-serif; margin-top: 22px; }
+    .ok { color: #26a69a; } .ko { color: #ef5350; } .muted { color: #7d8699; }
+    #summary { font: 600 15px system-ui, sans-serif; margin-top: 20px; padding: 12px 14px; border-radius: 6px; background: #111620; }
+    a { color: #3d7bfd; }
+  </style>
+</head>
+<body>
+  <h1>Pruebas de paridad JavaScript ↔ Python y de no repintado</h1>
+  <p class="muted">Recalcula en tu navegador los casos de <code>fixtures/parity.json</code> (generados con la referencia Python)
+    y exige resultados idénticos bit a bit. Tarda unos segundos. <a href="../">← Volver a la aplicación</a></p>
+  <h2>Paridad con Python</h2><div id="parity">Calculando…</div>
+  <h2>No repintado (historial truncado)</h2><div id="repaint">En espera…</div>
+  <div id="summary" class="muted">…</div>
+  <script type="module">
+    import { runParity, runNoRepaint } from './parity-lib.mjs';
+    const line = (box) => (txt, ok) => { const d = document.createElement('div'); d.textContent = txt; d.className = ok ? 'ok' : 'ko'; box.appendChild(d); };
+    const sum = document.getElementById('summary');
+    try {
+      const fx = await (await fetch('./fixtures/parity.json')).json();
+      const p = document.getElementById('parity'); p.textContent = '';
+      const f1 = await runParity(fx, line(p));
+      const r = document.getElementById('repaint'); r.textContent = '';
+      await new Promise((res) => setTimeout(res, 20));
+      const f2 = runNoRepaint(line(r));
+      const total = f1 + f2;
+      sum.className = total ? 'ko' : 'ok';
+      sum.textContent = total ? `✗ ${total} comprobaciones fallidas` : `✓ Todo idéntico: mismos resultados que Python (numpy ${fx.numpy}) y cero repintado · ${navigator.userAgent.match(/(Chrome|Firefox|Safari|Edg)\/[\d.]+/)?.[0] || ''}`;
+      document.title = total ? 'FALLO' : 'OK';
+    } catch (e) {
+      sum.className = 'ko'; sum.textContent = 'Error: ' + e.message; document.title = 'FALLO';
+    }
+  </script>
+</body>
+</html>

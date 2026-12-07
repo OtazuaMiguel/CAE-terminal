@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CAE Terminal · Confluence Alpha Engine</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 1l7 7-7 7-7-7z' fill='%23f0b429'/></svg>">
+  <meta name="description" content="CAE Terminal: motor cuantitativo Confluence Alpha Engine, backtest y validación estadística. 100 % en el navegador.">
+  <meta name="theme-color" content="#0a0d13">
+  <link rel="stylesheet" href="./css/style.css">
+  <!-- TradingView Lightweight Charts™ v4.2.3 (Apache 2.0) vía CDN con verificación de integridad (SRI).
+       Si el CDN no responde, se carga la copia local idéntica de ./js/vendor/ -->
+  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"
+          integrity="sha384-stKllnUqA9AD0gsKCuUtf5XlqAW7PwIgDagoNsTWkjkBmJ/GZ/uHTgEBxdLV2VSK" crossorigin="anonymous"></script>
+  <script>window.LightweightCharts || document.write('<script src="./js/vendor/lightweight-charts.standalone.production.js"><\/script>');</script>
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">◆</span><span class="brand-name">CAE</span><span class="brand-sub">Terminal</span></div>
+    <div class="controls">
+      <label class="field">
+        <span class="field-label">Activo</span>
+        <select id="asset"></select>
+      </label>
+      <label class="field hidden" id="customWrap">
+        <span class="field-label">Ticker</span>
+        <input id="customTicker" type="text" placeholder="TSLA · EURGBP=X · binance:SOLUSDT" spellcheck="false">
+      </label>
+      <div class="field">
+        <span class="field-label">Temporalidad</span>
+        <div class="seg" id="tfSeg">
+          <button data-tf="1H">1H</button>
+          <button data-tf="4H" class="active">4H</button>
+          <button data-tf="1D">1D</button>
+        </div>
+      </div>
+      <button id="runBtn" class="btn-primary">▶ Ejecutar Análisis y Backtest</button>
+      <button id="csvBtn" class="btn-ghost" title="Analizar tu propio archivo OHLCV (también puedes arrastrarlo a la ventana)">📂 Subir CSV</button>
+      <input id="csvFile" type="file" accept=".csv,.txt,text/csv" hidden>
+      <button id="settingsBtn" class="btn-ghost" title="Parámetros del motor, riesgo y costes">⚙ Parámetros</button>
+    </div>
+    <nav class="tabs">
+      <button data-tab="chart" class="active">Gráfico</button>
+      <button data-tab="bt">Backtest y Validación</button>
+    </nav>
+  </header>
+
+  <div id="alerts" class="alerts"></div>
+
+  <main>
+    <!-- ═══ PESTAÑA GRÁFICO ═══ -->
+    <section id="tab-chart" class="tab active">
+      <div class="chart-col">
+        <div class="chart-wrap main-wrap">
+          <div id="legend" class="legend"></div>
+          <div id="mainChart" class="chart"></div>
+        </div>
+        <div class="sub-head">
+          <span>Puntuación de confluencia 0-100</span>
+          <span class="dot g"></span>largo <span class="dot r"></span>corto
+          <span class="dash"></span>umbral
+          <span class="muted" id="scoreKind"></span>
+        </div>
+        <div class="chart-wrap sub-wrap"><div id="scoreChart" class="chart"></div></div>
+      </div>
+      <aside id="hud" class="hud">
+        <div class="hud-empty">Elige un activo y pulsa <b>Ejecutar</b>.</div>
+      </aside>
+    </section>
+
+    <!-- ═══ PESTAÑA BACKTEST ═══ -->
+    <section id="tab-bt" class="tab">
+      <div id="btEmpty" class="empty-state">Ejecuta un análisis para ver el backtest y la validación.</div>
+      <div id="btContent" class="bt hidden">
+        <div id="btHeader" class="bt-header"></div>
+        <div id="cards" class="cards"></div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-head"><h3>Curva de capital</h3><span class="legend-inline"><span class="dot b"></span>Estrategia (marcada a mercado) <span class="dot gr"></span>Comprar y mantener</span></div>
+            <div class="chart-wrap eq-wrap"><div id="eqChart" class="chart"></div></div>
+            <div class="panel-head small"><h4>Drawdown (%)</h4></div>
+            <div class="chart-wrap dd-wrap"><div id="ddChart" class="chart"></div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h3>Veredicto del protocolo</h3></div>
+            <ul id="verdict" class="verdict"></ul>
+            <div class="panel-head"><h3>Monte Carlo</h3><span class="muted" id="mcInfo"></span></div>
+            <div id="mcStats" class="mc-stats"></div>
+            <div class="mc-charts">
+              <div><h4>Distribución del drawdown máximo (%)</h4><div id="mcHist" class="svg-box"></div></div>
+              <div><h4>Abanico de trayectorias (P5 · P50 · P95) vs real</h4><div id="mcFan" class="svg-box"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-head"><h3>In-sample vs Out-of-sample</h3><span class="muted" id="splitInfo"></span></div>
+            <table id="splitTable" class="tbl"></table>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h3>Desglose por dirección y familia</h3></div>
+            <table id="breakTable" class="tbl"></table>
+            <div id="reasons" class="reasons"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h3>Operaciones</h3><span class="muted">Clic en una fila para verla en el gráfico · horas en UTC</span></div>
+          <div class="table-scroll"><table id="tradesTable" class="tbl trades"></table></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status">Listo.</span>
+    <span class="spacer"></span>
+    <span id="srcInfo" class="muted"></span>
+    <a href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noopener">Gráficos: TradingView Lightweight Charts™</a>
+  </footer>
+
+  <!-- ═══ PANEL DE PARÁMETROS ═══ -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden"></div>
+  <aside id="drawer" class="drawer">
+    <div class="drawer-head">
+      <h3>Parámetros</h3>
+      <button id="drawerClose" class="btn-icon" title="Cerrar">✕</button>
+    </div>
+    <p class="drawer-note">Valores por defecto = los del indicador original. Son convenciones y números de Fibonacci, <b>no optimizados</b>. Cambiarlos para mejorar el backtest es sobreajuste: cada cambio cuenta como una prueba más.</p>
+    <form id="settingsForm"></form>
+    <div class="drawer-cache">
+      <span id="cacheInfo" class="muted small"></span>
+      <button id="clearCacheBtn" class="btn-ghost small" type="button" title="Borra las velas guardadas en este navegador">Borrar caché</button>
+    </div>
+    <div class="drawer-foot">
+      <button id="resetBtn" class="btn-ghost" type="button">Restablecer</button>
+      <button id="applyBtn" class="btn-primary" type="button">Aplicar y ejecutar</button>
+    </div>
+  </aside>
+
+  <div id="loading" class="loading hidden">
+    <div class="spinner"></div>
+    <div id="loadingText">Descargando datos y calculando…</div>
+    <div class="muted small">La primera descarga de velas de 1H puede tardar hasta un minuto; después se usa la caché del navegador.</div>
+  </div>
+
+  <!-- ═══ CSV ═══ -->
+  <div id="csvModal" class="modal hidden" role="dialog" aria-labelledby="csvTitle">
+    <h3 id="csvTitle">Analizar un archivo CSV</h3>
+    <div id="csvSummary" class="csv-summary"></div>
+    <label class="fs-row"><span>Nombre del activo</span><input id="csvName" type="text" spellcheck="false"></label>
+    <label class="fs-row"><span>Tipo de activo (costes y anualización)</span>
+      <select id="csvCls">
+        <option value="crypto">Cripto</option><option value="forex">Forex</option><option value="commodity">Materias primas</option>
+        <option value="index">Índice</option><option value="stock">Acción / ETF</option>
+      </select>
+    </label>
+    <p id="csvTfInfo" class="muted small"></p>
+    <p class="muted small">El archivo se procesa solo en tu navegador: no se sube a ningún servidor. Las horas se interpretan en UTC salvo que el archivo indique zona horaria.</p>
+    <div class="drawer-foot">
+      <button id="csvCancel" class="btn-ghost" type="button">Cancelar</button>
+      <button id="csvOk" class="btn-primary" type="button">Analizar</button>
+    </div>
+  </div>
+
+  <noscript><div style="padding:40px;color:#ff8a80">CAE Terminal necesita JavaScript activado.</div></noscript>
+</body>
+</html>

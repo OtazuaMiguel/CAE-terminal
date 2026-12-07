@@ -1,0 +1,211 @@
+// Biblioteca común de las pruebas de paridad (Node y navegador).
+// Recalcula en JavaScript cada caso de tests/fixtures/parity.json (generado por la referencia
+// Python) y lo compara: series completas por SHA-256 de sus float64 (bit a bit), operaciones,
+// eventos y métricas campo a campo. Solo 3 métricas que usan pow/exp de la librería matemática
+// (CAGR, Calmar y p-valor) admiten una diferencia relativa ≤ 1e-12.
+import { computeSignals, simulate, hudSnapshot, makeParams } from '../js/engine.js';
+import * as M from '../js/metrics.js';
+import { decodeDemo, resample, sliceCandles } from '../js/candles.js';
+import { DEMO_RAW } from '../js/demo-data.js';
+
+const ANNUAL = { crypto: 365, forex: 260, commodity: 252, index: 252, stock: 252 };
+const COSTS = { crypto: [0.05, 0.02], forex: [0.0, 0.006], stock: [0.01, 0.02] };
+const HTF = { '1H': '4H', '4H': '1D', '1D': '1W' };
+const TF_SEC = { '1H': 3600, '4H': 14400, '1D': 86400 };
+const TOLERANT = new Set(['p_value', 'cagr_pct', 'calmar']);
+
+export const SERIES = ['atr', 'atr_pct', 'atr_rank', 'vol_extrem', 'atr_ratio', 'adx', 'er', 'kama', 'kama_slope', 'regime',
+  'htf_state', 'htf_bull', 'htf_bear', 'htf_ema', 'last_ph', 'last_pl', 'bos_up', 'bos_dn', 'sweep_low',
+  'sweep_high', 'mr_sweep_low', 'mr_sweep_high', 'bull_struct', 'bear_struct', 'fvg_up', 'fvg_dn', 'mz', 'zp',
+  'sqz_on', 'rvol', 'vol_avail', 'clv', 'score_tl', 'score_ts', 'score_ml', 'score_ms', 'score_long',
+  'score_short', 'sig_tl', 'sig_ts', 'sig_ml', 'sig_ms', 'long_sig', 'short_sig', 'dist_l', 'dist_s', 'max_pts'];
+
+/** SHA-256 de un vector como float64 little-endian (NaN canónico, −0 → +0). */
+export async function h64(arr) {
+  const n = arr.length;
+  const buf = new ArrayBuffer(n * 8);
+  const dv = new DataView(buf);
+  for (let i = 0; i < n; i++) {
+    let x = Number(arr[i]);
+    if (x !== x) { dv.setUint32(i * 8, 0, true); dv.setUint32(i * 8 + 4, 0x7ff80000, true); continue; }
+    if (x === 0) x = 0;
+    dv.setFloat64(i * 8, x, true);
+  }
+  const d = await globalThis.crypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Índices de remuestreo deterministas (mismo hash entero que dev/make_fixtures.py). */
+export function mcIndex(sims) {
+  return {
+    make(n) {
+      return {
+        sims,
+        get: (s, j) => {
+          let h = (Math.imul(s, 2654435761 | 0) >>> 0) ^ (Math.imul(j, 2246822519 | 0) >>> 0);
+          h = (h ^ (h >>> 15)) >>> 0;
+          h = Math.imul(h, 2654435761 | 0) >>> 0;
+          h = (h ^ (h >>> 13)) >>> 0;
+          return h % n;
+        },
+      };
+    },
+  };
+}
+
+let BASE = null;
+export function demoBase() { if (!BASE) BASE = decodeDemo(DEMO_RAW); return BASE; }
+
+export function caseData(fx) {
+  let d = demoBase();
+  if (fx.tf !== '1H') d = resample(d, TF_SEC[fx.tf]);
+  if (fx.last) d = sliceCandles(d, d.t.length - fx.last);
+  if (fx.scale) { d = { ...d }; for (const k of ['o', 'h', 'l', 'c']) d[k] = d[k].map((x) => x * fx.scale); }
+  if (fx.floor10) { d = { ...d }; for (const k of ['o', 'h', 'l', 'c']) d[k] = d[k].map((x) => Math.floor(x / 10) * 10); }
+  if (fx.no_volume) d = { ...d, v: new Float64Array(d.t.length) };
+  return d;
+}
+
+/** Ejecuta un caso en JS con el mismo flujo que dev/make_fixtures.py::run_case. */
+export function runCase(fx) {
+  const data = caseData(fx);
+  const p = makeParams(fx.params);
+  const [comm, slip] = COSTS[fx.cls];
+  const htf = HTF[fx.tf];
+  const S = computeSignals(data, p, htf);
+  const sim = simulate(data, S, p, comm, slip);
+  const trades = sim.trades;
+  const stats = M.tradeStats(trades);
+  const eqs = M.equityStats(data.t, sim.equity, data.c, p.equity, ANNUAL[fx.cls], sim.in_pos);
+  const bh = eqs.bh_series, dd = eqs.dd_series;
+  delete eqs.bh_series; delete eqs.dd_series;
+  const split = M.splitStats(trades, data.t, fx.oos);
+  const brk = M.breakdown(trades);
+  const mc = trades.length >= 10 ? M.monteCarlo(trades, fx.mc_sims, 42, mcIndex(fx.mc_sims).make(trades.length)) : null;
+  const checks = M.verdict(stats, split, mc);
+  const hud = hudSnapshot(data, S, sim, p, htf);
+  const series = {};
+  for (const k of SERIES) series[k] = S[k];
+  for (const g of ['pillars_long', 'pillars_short', 'pillars_mr_long', 'pillars_mr_short']) {
+    for (const [k, v] of Object.entries(S[g])) series[`${g}.${k}`] = v;
+  }
+  for (const [k, v] of Object.entries(sim.levels)) series[`level.${k}`] = v;
+  series.equity = sim.equity; series.in_pos = sim.in_pos; series.bh = bh; series.dd = dd;
+  const dataCols = { open: data.o, high: data.h, low: data.l, close: data.c, volume: data.v, time: data.t };
+  return { data, series, dataCols, trades, events: sim.events, open_trade: sim.open_trade, final_cash: sim.final_cash,
+    stats, equity_stats: eqs, split, breakdown: brk, verdict: checks, hud, monte_carlo: mc };
+}
+
+/** Normaliza como hace json.dumps en Python (NaN/inf → null, typed arrays → listas). */
+function norm(x) {
+  if (x === undefined) return null;
+  if (typeof x === 'number') return Number.isFinite(x) ? x : null;
+  if (ArrayBuffer.isView(x)) return Array.from(x, norm);
+  if (Array.isArray(x)) return x.map(norm);
+  if (x && typeof x === 'object') { const o = {}; for (const [k, v] of Object.entries(x)) o[k] = norm(v); return o; }
+  return x;
+}
+
+/** Compara a (JS) con b (Python). Devuelve la lista de diferencias. */
+export function diff(a, b, path = '', out = [], key = '') {
+  a = norm(a);
+  if (out.length > 20) return out;
+  if (typeof b === 'number' && typeof a === 'number') {
+    if (a === b) return out;
+    if (TOLERANT.has(key) && Math.abs(a - b) <= 1e-12 * Math.max(Math.abs(a), Math.abs(b))) return out;
+    out.push(`${path}: JS=${a} Python=${b} (Δ=${a - b})`);
+    return out;
+  }
+  if (Array.isArray(b)) {
+    if (!Array.isArray(a) || a.length !== b.length) { out.push(`${path}: longitud JS=${a && a.length} Python=${b.length}`); return out; }
+    b.forEach((v, i) => diff(a[i], v, `${path}[${i}]`, out, key));
+    return out;
+  }
+  if (b && typeof b === 'object') {
+    if (!a || typeof a !== 'object') { out.push(`${path}: JS=${JSON.stringify(a)} Python=objeto`); return out; }
+    const ka = Object.keys(a).sort(), kb = Object.keys(b).sort();
+    if (ka.join() !== kb.join()) out.push(`${path}: claves JS=[${ka}] Python=[${kb}]`);
+    for (const k of kb) diff(a[k], b[k], path ? `${path}.${k}` : k, out, k);
+    return out;
+  }
+  if (a !== b) out.push(`${path}: JS=${JSON.stringify(a)} Python=${JSON.stringify(b)}`);
+  return out;
+}
+
+/** Ejecuta todos los casos. log(texto, ok) recibe una línea por comprobación. Devuelve nº de fallos. */
+export async function runParity(fixture, log, fullSeries = null) {
+  let failures = 0;
+  for (const fx of fixture.cases) {
+    const t0 = performance.now();
+    const js = runCase(fx);
+    const ms = Math.round(performance.now() - t0);
+    const problems = [];
+    for (const [k, h] of Object.entries(fx.data_hash)) {
+      if ((await h64(js.dataCols[k])) !== h) problems.push(`velas de entrada · columna ${k} distinta (remuestreo/decodificación)`);
+    }
+    let seriesOk = 0;
+    const seriesNames = Object.keys(fx.series_hash);
+    for (const k of seriesNames) {
+      const hj = await h64(js.series[k]);
+      if (hj === fx.series_hash[k]) { seriesOk++; continue; }
+      let detail = '';
+      const full = fullSeries && fullSeries(fx.name);
+      if (full && full[k]) {
+        const py = full[k];
+        const arr = js.series[k];
+        for (let i = 0; i < py.length; i++) {
+          const a = Number(arr[i]), b = py[i] === null ? NaN : py[i];
+          if (!(a === b || (a !== a && b !== b))) { detail = ` · primera diferencia en la vela ${i}: JS=${a} Python=${b}`; break; }
+        }
+      }
+      problems.push(`serie ${k} distinta${detail}`);
+    }
+    for (const k of ['trades', 'events', 'open_trade', 'final_cash', 'stats', 'equity_stats', 'split', 'breakdown', 'verdict', 'hud', 'monte_carlo']) {
+      const d = diff(js[k], fx[k], k);
+      if (d.length) problems.push(...d.slice(0, 5));
+    }
+    const ok = problems.length === 0;
+    if (!ok) failures++;
+    log(`${ok ? '✓' : '✗'} ${fx.name} · ${fx.bars} velas · ${fx.trades.length} operaciones · ${seriesOk}/${seriesNames.length} series idénticas bit a bit · ${ms} ms — ${fx.desc}`, ok);
+    for (const pr of problems.slice(0, 12)) log(`    ${pr}`, false);
+  }
+  return failures;
+}
+
+/**
+ * NO REPINTADO: recalcula con el historial truncado en varios puntos y exige que todo lo
+ * calculado hasta el corte sea idéntico al cálculo con el historial completo.
+ */
+export function runNoRepaint(log) {
+  const full = demoBase();
+  const n = full.t.length;
+  const keys = ['regime', 'score_long', 'score_short', 'long_sig', 'short_sig', 'kama', 'htf_state', 'htf_ema', 'dist_l', 'dist_s',
+    'adx', 'atr_rank', 'mz', 'zp', 'rvol', 'last_ph', 'last_pl', 'atr', 'sqz_on', 'clv'];
+  const p = makeParams({});
+  const Sfull = computeSignals(full, p, '4H');
+  const simFull = simulate(full, Sfull, p, 0.05, 0.02);
+  // Cortes: final, mitad de un bloque de 4 horas, justo tras el cierre de un bloque, y varios más
+  const cuts = [n - 1, n - 2, n - 3, n - 5, n - 97, n - 1000, n - 4321, Math.floor(n / 2) + 1, 3000];
+  let failures = 0;
+  for (const cut of cuts) {
+    const part = sliceCandles(full, 0, cut);
+    const S = computeSignals(part, p, '4H');
+    const bad = [];
+    for (const k of keys) {
+      const a = S[k], b = Sfull[k];
+      for (let i = 0; i < cut; i++) {
+        const x = Number(a[i]), y = Number(b[i]);
+        if (!(x === y || (x !== x && y !== y))) { bad.push(`${k}[${i}]`); break; }
+      }
+    }
+    const sim = simulate(part, S, p, 0.05, 0.02);
+    const closedBefore = simFull.trades.filter((t) => t.exit_bar < cut);
+    const d = diff(sim.trades.slice(0, closedBefore.length), norm(closedBefore), 'trades');
+    if (d.length) bad.push(...d.slice(0, 3));
+    const ok = bad.length === 0;
+    if (!ok) failures++;
+    log(`${ok ? '✓' : '✗'} corte en la vela ${cut} de ${n}: ${keys.length} series y ${closedBefore.length} operaciones cerradas idénticas al cálculo completo`, ok);
+    for (const b of bad) log(`    repinta: ${b}`, false);
+  }
+  return failures;
+}
