@@ -1,0 +1,4 @@
+# Símbolos EXTRA (formato de Yahoo Finance) que el feed de GitHub Actions descarga cada hora,
+# además de los del catálogo y del diccionario del buscador. Uno por línea o separados por comas.
+# Ejemplos: SAN.MC, ^GDAXI, EURGBP=X, GC=F, AMD, VWCE.DE
+QQQ, AMZN, GOOGL, META, TSLA, EURGBP=X, USDCHF=X, EURJPY=X, USDCAD=X, NZDUSD=X

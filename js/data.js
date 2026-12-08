@@ -4,7 +4,7 @@
 // Caché en IndexedDB (con respaldo en memoria) y actualización incremental.
 // Regla de oro: SOLO velas cerradas. La vela en curso se descarta siempre.
 // ═════════════════════════════════════════════════════════════════════════════
-import { BINANCE_HOSTS, PUBLIC_PROXIES, TIMEFRAMES, YAHOO_INTRADAY_MAX_DAYS } from './config.js';
+import { BINANCE_HOSTS, DATA_FEED_URL, PUBLIC_PROXIES, TIMEFRAMES, YAHOO_INTRADAY_MAX_DAYS } from './config.js';
 import { decodeDemo, emptyCandles, fromRows, mergeCandles, resample, sliceCandles, toRows } from './candles.js';
 
 export class DataError extends Error {}
@@ -15,7 +15,45 @@ export const env = {
   now: () => Date.now(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   timeoutMs: 20000,
+  feedUrl: null,          // null = deducir del dominio de GitHub Pages; '' = desactivado
 };
+
+// ── Feed de GitHub Actions (rama `data`, servida con CORS por raw.githubusercontent.com) ──
+/** Ruta del archivo de un símbolo en el feed: feed/1h/_5EGSPC.json (^ = _5E, = = _3D…). */
+export function feedFile(symbol, tf) {
+  const safe = String(symbol).toUpperCase().replace(/[^A-Z0-9.\-]/g, (ch) => '_' + ch.charCodeAt(0).toString(16).toUpperCase());
+  return `feed/${tf}/${safe}.json`;
+}
+export function feedBase() {
+  if (env.feedUrl !== null) return env.feedUrl;
+  try {
+    const loc = globalThis.location;
+    if (loc && /\.github\.io$/i.test(loc.hostname)) {
+      const owner = loc.hostname.split('.')[0];
+      const repo = loc.pathname.split('/').filter(Boolean)[0] || `${owner}.github.io`;
+      return `https://raw.githubusercontent.com/${owner}/${repo}/data`;
+    }
+  } catch { /* sin location */ }
+  return DATA_FEED_URL;
+}
+async function fetchFeed(symbol, tf) {
+  const base = feedBase();
+  if (!base) throw new DataError('feed desactivado');
+  const T = TIMEFRAMES[tf];
+  const intraday = T.seconds < 86400;
+  const res = await fetchWithTimeout(`${base}/${feedFile(symbol, intraday ? '1h' : '1d')}`);
+  if (res.status === 404) throw new DataError(`${symbol} no está en el feed (añádelo a tools/feed/symbols.txt)`);
+  if (!res.ok) throw new DataError(`HTTP ${res.status}`);
+  let js;
+  try { js = JSON.parse(await res.text()); } catch { throw new DataError('feed: respuesta que no es JSON'); }
+  let d = parseYahooChart(js, intraday ? 3600 : 86400);
+  if (tf === '4H') d = resample(d, 14400, { srcStep: 3600, dropPartialLast: true });
+  const warnings = [];
+  const feedT = js.chart && js.chart.result && js.chart.result[0] && js.chart.result[0].meta && js.chart.result[0].meta.feed_t;
+  const ageH = feedT ? (env.now() / 1000 - feedT) / 3600 : 0;
+  if (ageH > 3) warnings.push(`El feed de GitHub no se actualiza desde hace ${Math.round(ageH)} h (debería hacerlo cada hora). Revisa en tu repositorio la pestaña Actions → «Feed de datos».`);
+  return { data: d, warnings };
+}
 
 // ── Caché (IndexedDB → memoria) ─────────────────────────────────────────────
 const DB_NAME = 'cae-terminal';
@@ -357,6 +395,7 @@ export async function getOhlcv(asset, tf, settings = {}, onStatus = () => {}) {
   const attempts = [];
   const own = proxies.find((p) => p.own);
   if (own && ySym) attempts.push({ label: `Yahoo vía ${own.name}`, run: () => fetchYahooVia(own, ySym, tf, years) });
+  if (ySym && asset.source !== 'binance') attempts.push({ label: 'Yahoo · feed de GitHub (cada hora)', run: () => fetchFeed(ySym, tf) });
   if (settings.twelveKey && asset.twelve) attempts.push({ label: 'Twelve Data', run: async () => ({ data: await fetchTwelve(asset.twelve, tf, years, settings.twelveKey, (f) => onStatus(`Descargando de Twelve Data… ${Math.round(f * 100)} %`)), warnings: [] }) });
   for (const p of proxies.filter((x) => !x.own)) if (ySym) attempts.push({ label: `Yahoo vía ${p.name}`, run: () => fetchYahooVia(p, ySym, tf, years) });
   if (tf === '1D' && asset.stooq) {

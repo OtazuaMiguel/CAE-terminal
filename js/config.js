@@ -87,6 +87,11 @@ export function customAsset(ticker) {
 // Trading 212 exige además tus credenciales. Déjalo vacío si publicas tu propia copia.
 export const DEFAULT_PROXY_URL = '';
 
+// Feed de datos que publica GitHub Actions (.github/workflows/data-feed.yml) en la rama `data`.
+// En GitHub Pages se deduce del propio dominio (USUARIO.github.io/REPO → raw.githubusercontent.com/
+// USUARIO/REPO/data); este valor solo se usa fuera de GitHub Pages (por ejemplo, en local).
+export const DATA_FEED_URL = 'https://raw.githubusercontent.com/OtazuaMiguel/CAE-terminal/data';
+
 // Proxies CORS públicos de respaldo (mejor esfuerzo: pueden caerse o limitar peticiones).
 // {url} se sustituye por la URL de destino codificada. El proxy personal del usuario
 // (Ajustes → Fuentes de datos) siempre se prueba primero.

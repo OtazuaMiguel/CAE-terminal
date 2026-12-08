@@ -80,6 +80,30 @@ await test('Binance caído y sin caché → Yahoo vía proxy como respaldo', asy
   assert(calls.some((u) => u.startsWith('https://api.allorigins.win/raw?url=https%3A%2F%2Fquery1.finance.yahoo.com')), 'URL de proxy mal construida');
 });
 
+await test('Sin Worker: acciones e índices desde el feed de GitHub Actions (CORS, sin proxy)', async () => {
+  const calls = [];
+  D.env.feedUrl = 'https://raw.githubusercontent.com/yo/CAE-terminal/data';
+  D.env.fetch = async (url) => {
+    calls.push(url);
+    if (url.startsWith('https://raw.githubusercontent.com/yo/CAE-terminal/data/feed/1h/_5EGSPC.json')) {
+      const js = yahooChart(3600, 24 * 200, 0);
+      js.chart.result[0].meta.feed_t = Math.floor(NOW / 1000) - 600;
+      return resp(js);
+    }
+    return resp('no', 404);
+  };
+  const r = await D.getOhlcv(ASSETS_BY_KEY.SPX, '4H', { years: 1, usePublicProxies: false });
+  assert(/feed de GitHub/.test(r.source), r.source);
+  assert(calls[0].endsWith('/feed/1h/_5EGSPC.json'), calls[0]);
+  assert(r.data.t.every((x) => x % 14400 === 0), 'velas de 4H no alineadas');
+  assert(!r.warnings.some((w) => /no se actualiza/.test(w)), 'aviso de feed parado con feed reciente');
+  assert(D.feedFile('EURUSD=X', '1d') === 'feed/1d/EURUSD_3DX.json' && D.feedFile('BBVA.MC', '1h') === 'feed/1h/BBVA.MC.json', 'nombres de archivo del feed');
+  let err = null;
+  try { await D.getOhlcv(customAsset('ZZZZ.MC'), '1D', { years: 1, usePublicProxies: false }); } catch (e) { err = e; }
+  assert(err && /no está en el feed/.test(err.message) && /Worker de Cloudflare/.test(err.message), err && err.message);
+  D.env.feedUrl = null;
+});
+
 function yahooChart(interval, n, gmtoffset, withVolume = true) {
   const end = Math.floor(NOW / 1000 / 3600) * 3600;     // vela actual (abierta)
   const ts = [];

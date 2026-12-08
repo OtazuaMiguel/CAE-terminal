@@ -288,6 +288,7 @@ solo órdenes a mercado, stops virtuales con la pestaña abierta y stop manual e
 | Activos | Fuente | ¿Funciona sin configurar nada? |
 |---|---|---|
 | BTC, ETH, SOL, BNB, XRP y `binance:PAR` | **API pública de Binance** (`data-api.binance.vision` → `api.binance.com` → `api1.binance.com`) | **Sí.** Binance permite peticiones desde webs (CORS). Todo el histórico. |
+| Unos 100 índices, acciones (EE. UU., IBEX, Europa), ETF, divisas y materias primas: los del catálogo, los del buscador y los de [`tools/feed/symbols.txt`](tools/feed/symbols.txt) | **Feed de GitHub Actions**: tu propio repositorio descarga Yahoo cada hora y lo publica en la rama `data` | **Sí, sin configurar nada.** La web lo lee de `raw.githubusercontent.com`, que permite CORS. Retraso de hasta ~1 h; Yahoo da unos 2 años de 1H y 20 años de 1D. |
 | Forex, oro, petróleo, índices, acciones y cualquier ticker de Yahoo | **Yahoo Finance** (API chart v8) a través de un proxy CORS | **A veces.** Yahoo no admite peticiones desde webs, así que hace falta un proxy. Los públicos gratuitos (allorigins, codetabs) fallan casi siempre; corsproxy.io ya exige clave de pago. **Usa tu Worker.** |
 | Lo mismo, de forma fiable | **Tu proxy personal** en Cloudflare (gratis, 5 minutos) | Sí, una vez creado. **Es la opción recomendada.** |
 | Forex, cripto y acciones de EE. UU. | **Twelve Data** con clave gratuita (800 peticiones/día) | Sí, con clave. Los índices requieren plan de pago. |
@@ -295,9 +296,23 @@ solo órdenes a mercado, stops virtuales con la pestaña abierta y stop manual e
 | Cualquiera | **Tu CSV** | Siempre. |
 | Demo | Datos simulados embebidos | Siempre, sin Internet. |
 
-**Orden de intento** en mercados tradicionales: proxy personal → Twelve Data (si hay clave) →
+**Orden de intento** en mercados tradicionales: proxy personal → feed de GitHub → Twelve Data (si hay clave) →
 proxies públicos → Stooq (solo 1D) → caché guardada. En cripto: Binance → Yahoo como respaldo.
 Si todo falla pero el activo ya se descargó antes, se usan las velas guardadas y se avisa.
+
+### Feed de datos de GitHub Actions (funciona solo)
+
+El flujo [`.github/workflows/data-feed.yml`](.github/workflows/data-feed.yml) se ejecuta cada hora en
+los servidores de GitHub (gratis en repositorios públicos), descarga de Yahoo las velas de 1H y 1D
+de cada símbolo y las publica en la rama **`data`** (un solo commit que se reemplaza: el repositorio
+no crece). Para añadir activos, escribe sus tickers de Yahoo en
+[`tools/feed/symbols.txt`](tools/feed/symbols.txt) y haz commit: el flujo se relanza solo. Para
+lanzarlo a mano: pestaña **Actions → Feed de datos → Run workflow**. GitHub pausa los flujos
+programados tras 60 días sin actividad en el repositorio: si la web avisa de que el feed no se
+actualiza, entra en Actions y pulsa **Enable workflow**.
+
+Lo que el feed **no** cubre (y para lo que sigue haciendo falta el Worker): tickers que no estén en
+la lista, la búsqueda en Yahoo de activos fuera del diccionario y el puente con Trading 212.
 
 ### Proxy personal gratuito (recomendado)
 

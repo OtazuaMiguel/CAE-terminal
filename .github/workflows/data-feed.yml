@@ -1,0 +1,40 @@
+# Descarga cada hora las velas de Yahoo Finance y las publica en la rama `data`.
+# La web (GitHub Pages) las lee desde raw.githubusercontent.com: acciones, índices, divisas y
+# materias primas funcionan sin Worker ni proxy. Se puede lanzar a mano: Actions → «Feed de datos» → Run workflow.
+name: Feed de datos
+
+on:
+  schedule:
+    - cron: '7 * * * *'        # cada hora, a y 7 (las velas de 1H ya han cerrado)
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/feed/**', 'js/symbols.js', 'js/config.js', '.github/workflows/data-feed.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: data-feed
+  cancel-in-progress: false
+
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Descargar velas de Yahoo Finance
+        run: node tools/feed/build-feed.mjs "$RUNNER_TEMP/out"
+      - name: Publicar en la rama data (un solo commit, sin historial)
+        run: |
+          cd "$RUNNER_TEMP/out"
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Feed de datos $(date -u +'%Y-%m-%d %H:%M') UTC"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data

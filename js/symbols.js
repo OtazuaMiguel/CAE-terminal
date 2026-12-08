@@ -132,6 +132,8 @@ function localEntry(row) {
   return { symbol, name, market, cls, source: 'yahoo', aliases: aliases.map(fold) };
 }
 const LOCAL_ENTRIES = LOCAL.map(localEntry);
+/** Símbolos de Yahoo del diccionario local (los publica el feed de datos de GitHub Actions). */
+export const LOCAL_SYMBOLS = LOCAL.map((r) => r[0]);
 
 // ─── Normalización de la notación de TradingView y similares ───────────────────
 const TV_SUFFIX = { BME: '.MC', MCE: '.MC', XETR: '.DE', XETRA: '.DE', FWB: '.F', LSE: '.L', MIL: '.MI', EURONEXT: '.PA', EPA: '.PA', AMS: '.AS', SIX: '.SW', TSX: '.TO', ASX: '.AX', HKEX: '.HK', TSE: '.T' };
