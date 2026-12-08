@@ -288,7 +288,7 @@ solo órdenes a mercado, stops virtuales con la pestaña abierta y stop manual e
 | Activos | Fuente | ¿Funciona sin configurar nada? |
 |---|---|---|
 | BTC, ETH, SOL, BNB, XRP y `binance:PAR` | **API pública de Binance** (`data-api.binance.vision` → `api.binance.com` → `api1.binance.com`) | **Sí.** Binance permite peticiones desde webs (CORS). Todo el histórico. |
-| Forex, oro, petróleo, índices, acciones y cualquier ticker de Yahoo | **Yahoo Finance** (API chart v8) a través de un proxy CORS | **A veces.** Yahoo no admite peticiones desde webs, así que hace falta un proxy. Los públicos gratuitos (corsproxy.io, allorigins, codetabs) fallan a menudo o limitan. |
+| Forex, oro, petróleo, índices, acciones y cualquier ticker de Yahoo | **Yahoo Finance** (API chart v8) a través de un proxy CORS | **A veces.** Yahoo no admite peticiones desde webs, así que hace falta un proxy. Los públicos gratuitos (allorigins, codetabs) fallan casi siempre; corsproxy.io ya exige clave de pago. **Usa tu Worker.** |
 | Lo mismo, de forma fiable | **Tu proxy personal** en Cloudflare (gratis, 5 minutos) | Sí, una vez creado. **Es la opción recomendada.** |
 | Forex, cripto y acciones de EE. UU. | **Twelve Data** con clave gratuita (800 peticiones/día) | Sí, con clave. Los índices requieren plan de pago. |
 | Índices, forex y acciones en **diario** | **Stooq** (CSV) a través de proxy | Último respaldo, solo 1D. |

@@ -74,10 +74,10 @@ await test('Binance caído y sin caché → Yahoo vía proxy como respaldo', asy
     return resp(yahooChart(3600, 24 * 300, 0));
   };
   const r = await D.getOhlcv(ASSETS_BY_KEY.ETHUSDT, '4H', { years: 1 });
-  assert(/Yahoo vía corsproxy/.test(r.source), r.source);
+  assert(/Yahoo vía allorigins/.test(r.source), r.source);
   assert(r.warnings.some((w) => /Binance no respondió/.test(w)));
   assert(r.data.t.every((x) => x % 14400 === 0), 'velas de 4H no alineadas');
-  assert(calls.some((u) => u.startsWith('https://corsproxy.io/?url=https%3A%2F%2Fquery1.finance.yahoo.com')), 'URL de proxy mal construida');
+  assert(calls.some((u) => u.startsWith('https://api.allorigins.win/raw?url=https%3A%2F%2Fquery1.finance.yahoo.com')), 'URL de proxy mal construida');
 });
 
 function yahooChart(interval, n, gmtoffset, withVolume = true) {
@@ -103,7 +103,7 @@ await test('Mercado tradicional: proxy personal primero; si todo falla, error cl
   D.env.fetch = async (url) => { calls.push(url); return resp('Too Many Requests', 429); };
   let err = null;
   try { await D.getOhlcv(ASSETS_BY_KEY.SPX, '1D', { years: 5, proxyUrl: 'https://mi-proxy.workers.dev' }); } catch (e) { err = e; }
-  assert(err && /proxy personal/.test(err.message) && /Subir CSV/.test(err.message), err && err.message);
+  assert(err && /proxy personal/.test(err.message) && /Worker de Cloudflare/.test(err.message) && /CSV/.test(err.message), err && err.message);
   assert(calls[0].startsWith('https://mi-proxy.workers.dev/?url='), calls[0]);
   assert(calls.some((u) => u.includes('stooq.com')), 'no probó Stooq en diario');
 });

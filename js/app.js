@@ -3,7 +3,7 @@
    Todo se calcula en el navegador: datos → motor CAE → backtest → validación.
    Gráficos: TradingView Lightweight Charts™ v4 (Apache 2.0)
    ════════════════════════════════════════════════════════════════════════ */
-import { ASSETS, ASSETS_BY_KEY, COST_PROFILES, TIMEFRAMES, YEARS_DEFAULT, customAsset } from './config.js';
+import { ASSETS, ASSETS_BY_KEY, COST_PROFILES, TIMEFRAMES, YEARS_DEFAULT, customAsset, DEFAULT_PROXY_URL } from './config.js';
 import { DEFAULT_PARAMS, ACCOUNT_MODES, EXIT_MODES } from './engine.js';
 import { DECISION_MODES, ENS_DEFAULTS } from './strategies.js';
 import { initSearch, customFromTicker, refreshDisplay as refreshSearchDisplay } from './ui-search.js';
@@ -104,9 +104,9 @@ const PARAM_SCHEMA = [
     { k: 'slippage_pct', label: 'Deslizamiento % por lado', type: 'number', step: 0.005, placeholder: 'auto' },
   ] },
   { group: 'Fuentes de datos', fields: [
-    { k: 'proxyUrl', label: 'Proxy CORS personal', type: 'text', scope: 'data', placeholder: 'https://cae-proxy.TU-USUARIO.workers.dev', hint: 'Recomendado para forex, índices y acciones (gratis en Cloudflare, ver README). Se prueba antes que los proxies públicos.' },
+    { k: 'proxyUrl', label: 'Proxy CORS personal', type: 'text', scope: 'data', placeholder: 'https://cae-proxy.TU-USUARIO.workers.dev', hint: 'Imprescindible para acciones, índices, forex y el buscador (gratis en Cloudflare, ver README). Vacío = el Worker por defecto de la web, si lo hay.' },
     { k: 'twelveKey', label: 'Clave de Twelve Data', type: 'password', scope: 'data', placeholder: 'opcional', hint: 'Gratis en twelvedata.com (800 peticiones/día). Se guarda solo en este navegador.' },
-    { k: 'usePublicProxies', label: 'Usar proxies públicos de respaldo', type: 'checkbox', scope: 'data', hint: 'corsproxy.io · allorigins · codetabs. Gratuitos y poco fiables: pueden fallar o limitar.' },
+    { k: 'usePublicProxies', label: 'Usar proxies públicos de respaldo', type: 'checkbox', scope: 'data', hint: 'allorigins · codetabs. Gratuitos y poco fiables: fallan a menudo. Tu Worker es lo único fiable.' },
   ] },
   { group: 'Validación', fields: [
     { k: 'years', label: 'Años de historia', type: 'number', step: 1, min: 0.5, scope: 'run', placeholder: 'auto', hint: 'Por defecto: 1H = 3 años, 4H = 8, 1D = 15. Yahoo limita el intradía a ~2 años.' },
@@ -710,7 +710,7 @@ function getParams() {
 }
 function getDataSettings() {
   const st = state.settings;
-  return { proxyUrl: st.proxyUrl, twelveKey: st.twelveKey, usePublicProxies: st.usePublicProxies !== false };
+  return { proxyUrl: (st.proxyUrl || '').trim() || DEFAULT_PROXY_URL, twelveKey: st.twelveKey, usePublicProxies: st.usePublicProxies !== false };
 }
 function openAsset(key, tf) {
   if (ASSETS_BY_KEY[key]) $('#asset').value = key;

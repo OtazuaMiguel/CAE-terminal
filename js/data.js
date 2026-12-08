@@ -391,8 +391,11 @@ async function fallbackToCache(key, errors, years, warnings = []) {
   }
   throw new DataError(
     'No se pudieron descargar datos de ninguna fuente.\n· ' + errors.join('\n· ') +
-    '\n\nSoluciones: 1) configura tu proxy personal gratuito (Ajustes → Fuentes de datos, ver README), ' +
-    '2) añade una clave gratuita de Twelve Data, o 3) sube un CSV con el botón «Subir CSV».',
+    (errors.some((e) => /proxy personal|Worker/.test(e)) ? '' :
+      '\n\nYahoo Finance (acciones, índices, divisas, materias primas) no deja que una web le pida datos ' +
+      'directamente, y los proxies públicos gratuitos ya casi nunca funcionan. Las criptomonedas de Binance sí funcionan sin nada.') +
+    '\n\nSoluciones: 1) pon la URL de tu Worker de Cloudflare en ⚙ Parámetros → Fuentes de datos → «Proxy CORS personal» ' +
+    '(gratis, 3 minutos: README → «Proxy personal gratuito»), 2) añade una clave gratuita de Twelve Data, o 3) sube un CSV.',
   );
 }
 

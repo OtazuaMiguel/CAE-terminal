@@ -82,11 +82,16 @@ export function customAsset(ticker) {
   return { key: 'CUSTOM', name: up, group: 'Personalizado', source: 'yahoo', symbol: up, twelve, cls };
 }
 
+// Worker personal de Cloudflare que usa la web si no has puesto otro en ⚙ → Fuentes de datos.
+// No es un secreto: solo acepta peticiones de los orígenes de ALLOWED_ORIGINS, y el puente de
+// Trading 212 exige además tus credenciales. Déjalo vacío si publicas tu propia copia.
+export const DEFAULT_PROXY_URL = '';
+
 // Proxies CORS públicos de respaldo (mejor esfuerzo: pueden caerse o limitar peticiones).
 // {url} se sustituye por la URL de destino codificada. El proxy personal del usuario
 // (Ajustes → Fuentes de datos) siempre se prueba primero.
+// corsproxy.io se retiró en v3.1.1: desde 2026 exige clave de pago (HTTP 401).
 export const PUBLIC_PROXIES = [
-  { name: 'corsproxy.io', tpl: 'https://corsproxy.io/?url={url}' },
   { name: 'allorigins', tpl: 'https://api.allorigins.win/raw?url={url}' },
   { name: 'codetabs', tpl: 'https://api.codetabs.com/v1/proxy?quest={url}' },
 ];

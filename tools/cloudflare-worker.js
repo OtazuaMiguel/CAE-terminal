@@ -30,6 +30,7 @@ const DEFAULT_ORIGINS = ['https://TU-USUARIO.github.io', 'http://localhost:8000'
 // Proxy de datos: solo estos servidores (nunca cualquier web)
 const DATA_HOSTS = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com', 'stooq.com', 'api.twelvedata.com', 'data-api.binance.vision', 'api.binance.com'];
 
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const T212_HOSTS = { demo: 'https://demo.trading212.com/api/v0/', live: 'https://live.trading212.com/api/v0/' };
 // Rutas permitidas de Trading 212: [método, expresión]
 const T212_ROUTES = [
@@ -107,7 +108,7 @@ async function search(request, url, cors) {
   else {
     let upstream;
     for (const host of ['query1', 'query2']) {
-      upstream = await fetch(target.replace('query1', host), { headers: { 'User-Agent': 'Mozilla/5.0 (CAE Terminal personal proxy)', Accept: 'application/json' } });
+      upstream = await fetch(target.replace('query1', host), { headers: { 'User-Agent': UA, Accept: 'application/json' } });
       if (upstream.ok) break;
     }
     if (!upstream.ok) return json({ error: `Yahoo respondió HTTP ${upstream.status}` }, 502, cors);
@@ -134,7 +135,7 @@ async function dataProxy(request, url, cors) {
   let res = await cache.match(cacheKey);
   if (!res) {
     const upstream = await fetch(target.toString(), {
-      headers: { 'User-Agent': 'Mozilla/5.0 (CAE Terminal personal proxy)', Accept: 'application/json,text/csv,*/*' },
+      headers: { 'User-Agent': UA, Accept: 'application/json,text/csv,*/*' },
       cf: { cacheTtl: 300, cacheEverything: true },
     });
     res = new Response(upstream.body, upstream);
