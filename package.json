@@ -1,10 +1,10 @@
 {
   "name": "cae-terminal",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": true,
   "description": "CAE Terminal · Confluence Alpha Engine en el navegador (GitHub Pages, sin servidor)",
   "type": "module",
   "scripts": {
-    "test": "node tests/parity.test.mjs && node tests/data.test.mjs && node tests/exec.test.mjs"
+    "test": "node tests/parity.test.mjs && node tests/data.test.mjs && node tests/exec.test.mjs && node tests/v3.test.mjs"
   }
 }

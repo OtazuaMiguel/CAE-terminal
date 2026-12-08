@@ -610,10 +610,12 @@ export function simulate(data, S, p, commissionPct, slippagePct) {
         grossR = 0.0;
         remFrac = 1.0;
         const isTrend = dNew === 1 ? !!S.sig_tl[i] : !!S.sig_ts[i];
-        const score = Math.trunc(dNew === 1 ? (isTrend ? S.score_tl[i] : S.score_ml[i]) : (isTrend ? S.score_ts[i] : S.score_ms[i]));
+        // Señales de otra fuente (comité / estrategia aislada): etiqueta y confianza propias
+        const ext = S.entry_label && S.entry_label[i];
+        const score = ext ? Math.trunc(S.entry_score[i]) : Math.trunc(dNew === 1 ? (isTrend ? S.score_tl[i] : S.score_ml[i]) : (isTrend ? S.score_ts[i] : S.score_ms[i]));
         const entryComm = units * fillEntry * comm;
         trade = {
-          id: trades.length + 1, dir: dNew, setup: isTrend ? 'Tendencia' : 'Reversión',
+          id: trades.length + 1, dir: dNew, setup: ext ? S.entry_label[i] : (isTrend ? 'Tendencia' : 'Reversión'),
           score, regime: REGIME_TEXT[regime[i]],
           entry_bar: i, entry_time: t[i], signal_price: entryPx, entry_price: fillEntry,
           sl, tp1, tp2, tp3, dist_atr: atr_[i] > 0 ? dist / atr_[i] : null,

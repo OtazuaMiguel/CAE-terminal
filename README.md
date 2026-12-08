@@ -1,7 +1,8 @@
 # CAE Terminal · Confluence Alpha Engine (versión web estática)
 
-Plataforma todo-en-uno que funciona **entera en tu navegador**: datos históricos → motor CAE
-(6 pilares, sin repintado) → backtest con costes → validación estadística, Monte Carlo y
+Plataforma todo-en-uno que funciona **entera en tu navegador**: **buscador universal** de activos →
+datos históricos → motor CAE (6 pilares, sin repintado) + **comité de 4 estrategias** → panel
+**«¿Qué hago ahora?»** con semáforo y plan de la operación → backtest con costes → validación estadística, Monte Carlo y
 **Walk-Forward** → **escáner multi-activo** → **ejecución en Trading 212** (simulación local, Demo
 y Real) → gráficos interactivos con TradingView Lightweight Charts™.
 
@@ -26,8 +27,11 @@ al instante incluso sin Internet.
 
 ## Cómo se usa
 
-1. Elige **activo** y **temporalidad** (1H · 4H · 1D) y pulsa **Ejecutar Análisis y Backtest**.
-2. **Pestaña Gráfico:** velas con la KAMA coloreada y fondo por régimen, flechas de entrada con su
+1. **Busca el activo** escribiendo su nombre o ticker (*S&P 500, IBEX, BBVA, Nvidia, Oro, EUR/USD,
+   bitcoin, BME:SAN…*), elige uno de la lista con un clic (o ↑/↓ + Intro) y la **temporalidad**
+   (1H · 4H · 1D). El análisis se lanza solo; también con **Ejecutar Análisis y Backtest**.
+2. **Pestaña Gráfico:** a la derecha, el panel **«¿Qué hago ahora?»** (semáforo, plan con entrada,
+   stop, TP1-TP3 y cantidad, votos del comité y alertas al cierre de vela). Además: velas con la KAMA coloreada y fondo por régimen, flechas de entrada con su
    puntuación, TP1/TP2 y salidas en R, líneas de stop y objetivos, sub-gráfico de la puntuación
    de confluencia y panel HUD con el estado de la última vela cerrada.
 3. **Pestaña Backtest y Validación:** métricas, curva de capital frente a comprar y mantener,
@@ -45,6 +49,83 @@ al instante incluso sin Internet.
    Los valores por defecto son los del indicador original y dejan **desactivadas** todas las mejoras
    nuevas. Cambiarlos para mejorar el backtest es sobreajuste.
 7. **📂 Subir CSV:** analiza tu propio archivo (o arrástralo a la ventana).
+
+## Novedades de la versión 3.1: buscador universal, comité de estrategias y señales claras
+
+### Buscador universal (como en TradingView)
+
+El antiguo campo de «ticker personalizado» se sustituye por una caja de búsqueda con
+autocompletado en tiempo real. Cada resultado muestra el **nombre**, el **mercado** (BME, NASDAQ,
+NYSE, INDEX, FOREX, FUTUROS, CRYPTO…) y el **ticker exacto** (`^GSPC`, `^IBEX`, `BBVA.MC`, `NVDA`,
+`GC=F`, `EURUSD=X`, `BTCUSDT`). Busca en tres sitios a la vez:
+
+1. **Diccionario local** (instantáneo y sin red): unos 120 índices, materias primas, divisas, acciones
+   españolas, de EE. UU. y europeas y criptomonedas, con nombres en español (*oro, petróleo, euro
+   dólar, santander, inditex…*).
+2. **Yahoo Finance Search**: cualquier acción, ETF, índice, futuro o divisa del mundo. Va por la
+   nueva ruta **`/search`** de tu Worker; si tu Worker es el antiguo, usa su ruta `?url=` (también
+   funciona) y, si no tienes Worker, los proxies públicos.
+3. **Pares de Binance** (lista pública, guardada 24 h en tu navegador).
+
+Acepta la notación de TradingView: `BME:BBVA`, `NASDAQ:NVDA`, `NYSE:BRK.B`, `BINANCE:BTCUSDT`,
+`FX:EURUSD`, `OANDA:XAUUSD`, `XETR:SAP`… Si un mercado no tiene velas de 1H en Yahoo (fondos,
+bonos, algunos mercados pequeños), la web **cambia sola a 1D** y lo explica en español.
+
+### Comité de decisión: 4 estrategias + meta-decisor
+
+Al cierre de cada vela confirmada votan cuatro estrategias independientes (COMPRAR / VENDER /
+NEUTRAL, con confianza 0-100 %):
+
+| Estrategia | Gatillo | Confianza | Stop |
+|---|---|---|---|
+| **CAE** | Señal original (6 pilares ≥ umbral) | Su puntuación | El del motor |
+| **Trend** | Cierre que rompe el máximo/mínimo de las **55 velas anteriores** (Donchian) con KAMA inclinada a favor, precio al otro lado de la KAMA y ADX ≥ umbral de rango | ADX, pendiente KAMA y HTF alineada | Mínimo/máximo de 20 velas, limitado a 1-3 ATR |
+| **MeanRev** | Z-score de Bollinger ≤ −2 (o ≥ +2) en las 3 últimas velas, que empieza a girar con vela a favor | Lo extremo del Z + **divergencia de momentum** (precio hace nuevo mínimo, el momentum no) | Mínimo de 5 velas + 0,25 ATR |
+| **Squeeze** | Bollinger dentro de Keltner ≥ 6 velas que se libera con momentum a favor y **volumen relativo ≥ 1,2** | Volumen relativo, momentum y **barrido de liquidez** reciente | Mínimo/máximo de 10 velas |
+
+El **meta-decisor** pondera los votos según el régimen:
+
+| Régimen | CAE | Trend | MeanRev | Squeeze |
+|---|---|---|---|---|
+| TENDENCIA (alcista o bajista) | 1 | 1 | 0,25 | 0,75 |
+| RANGO | 0,75 | 0,25 | 1 | 0,75 |
+| TRANSICIÓN o VOLATILIDAD EXTREMA | **no se entra** | | | |
+
+Entra solo si, en esa vela: alguna estrategia acaba de dar un gatillo **nuevo**, hay al menos
+**2 estrategias a favor** (un voto vive 3 velas), la suma de sus pesos es ≥ 1,5, la confianza
+ponderada es ≥ 55 %, **ninguna vota en contra con ≥ 60 %**, y se cumplen los mismos filtros que el
+CAE (sesión, HTF contraria, dirección, modo Invest). Todo es configurable en **⚙ Parámetros →
+Comité de decisión**, incluido volver a **Solo CAE** (el backtest original, idéntico).
+
+El comité alimenta **exactamente el mismo simulador**: el backtest, el Walk-Forward, el escáner y el
+ejecutor de Trading 212 operan sus señales. La pestaña Backtest añade la tabla **Comité vs cada
+estrategia sola** (operaciones, acierto, Profit Factor, expectativa, rentabilidad, drawdown,
+Sharpe) con sus curvas de capital. Es una comparación **in-sample**: confírmala en el Walk-Forward
+y en varios activos (por ejemplo BTCUSDT, SPY y NVDA) antes de creerla.
+
+### Panel «¿Qué hago ahora?»
+
+En la pestaña Gráfico, para la **última vela cerrada**:
+
+- **Semáforo**: 🟢 COMPRAR AHORA · 🔴 VENDER / CERRAR POSICIÓN · 🟡 EN OBSERVACIÓN / CASI LISTA
+  (dice exactamente qué falta) · ⚪ ESPERAR — NO OPERAR. Si el modelo ya está dentro, 🔵 MANTENER.
+- **Plan**: entrada, stop con su distancia en %, TP1/TP2/TP3 (o trailing), **cantidad en unidades y
+  en dinero** calculada con tu capital y tu % de riesgo (⚙), y el botón **Ejecutar en Trading 212**,
+  que abre el ticket de la pestaña Ejecución (modo Invest: solo largos, siempre con confirmación).
+- **Comité**: «CAE: Compra 78% | Trend: Compra 82% | MeanRev: Neutral | Squeeze: Compra 71% →
+  DECISIÓN FINAL: COMPRAR».
+- **🔔 Avisarme al cierre de vela**: la web recalcula en silencio cuando cierra la vela siguiente y,
+  si aparece una orden nueva, suena un aviso y llega una notificación del navegador (pide permiso
+  la primera vez). Funciona mientras la pestaña esté abierta.
+
+### ¿Tengo que actualizar mi Cloudflare Worker?
+
+**Recomendado, pero no imprescindible.** El buscador funciona con el Worker antiguo a través de su
+ruta `?url=` (Yahoo ya estaba en su lista de servidores permitidos). La versión nueva de
+[`tools/cloudflare-worker.js`](tools/cloudflare-worker.js) añade la ruta **`/search`**: respuestas
+más pequeñas, caché de 1 h en Cloudflare y sin depender de los proxies públicos. Para actualizarlo:
+Cloudflare → tu Worker → **Edit code** → borra todo → pega el archivo nuevo → **Deploy**. Tus
+variables y secretos (`ALLOWED_ORIGINS`, `ACCESS_TOKEN`, claves de Trading 212) **se conservan**.
 
 ## Novedades de la versión 3 (y cómo no engañarte con ellas)
 
@@ -275,11 +356,20 @@ de la referencia Python (`dev/referencia-python/`). Para garantizar los **mismos
 - **No repintado:** se recalcula con el historial truncado en 9 puntos (incluidos cortes a mitad de
   una vela de 4H), con 3 configuraciones (por defecto; todas las mejoras activadas; Invest +
   trailing), y todo lo anterior al corte tiene que ser idéntico.
+- **No repintado del comité:** en los mismos 9 cortes y con 2 configuraciones (por defecto; consenso
+  laxo + Invest + sesiones), las 28 series del comité (gatillos, votos, confianzas y stops de las 4
+  estrategias, decisión final) y **todas las operaciones cerradas** del comité y de cada estrategia
+  aislada tienen que ser idénticas. El comité es solo JavaScript (no tiene referencia Python).
 - **Ejecución y validación** (`tests/exec.test.mjs`, 62 pruebas): Worker (orígenes, rutas, cuenta
   real bloqueada, token), caja fuerte cifrada, cliente de Trading 212 (autenticación, límites,
   sin reintentos de órdenes), mapeo de tickers, tamaño de órdenes, ejecutor completo contra el
   bróker simulado (semi, piloto, duplicados, límites, espejo del modelo, kill switch, stop virtual
   en Real), Walk-Forward sin fuga, invariantes MAE/MFE y modo Invest.
+- **Buscador, Worker `/search` y comité** (`tests/v3.test.mjs`, 73 pruebas): notación de TradingView,
+  los ejemplos (S&P 500, IBEX, BBVA, Nvidia, Oro, EUR/USD…), mercados de Yahoo, temporalidades por
+  tipo, respaldo con un Worker antiguo, la ruta `/search` (orígenes, límites, respuesta reducida) e
+  invariantes del comité (nunca entra en transición ni volatilidad extrema, ≥ 2 votos, veto,
+  gatillo nuevo, Invest sin cortos, «Solo CAE» = backtest original).
 
 **Para comprobarlo tú mismo** abre `https://TU-USUARIO.github.io/CAE-terminal/tests/`: se ejecuta
 todo en tu navegador y termina con «✓ Todo idéntico». Con Node 18+: `npm test`.
@@ -327,6 +417,14 @@ fórmulas sí son idénticas (lo prueban los índices inyectados).
   el flujo, no para medir resultados.
 - **Este código envía órdenes reales si tú lo configuras para ello.** Revísalo antes de usarlo con
   dinero real. Empieza siempre por Simulación local y Demo.
+- **El comité no está validado en datos reales desde este repositorio.** Sus pesos y umbrales son
+  valores razonables por defecto, no optimizados. En la demo simulada el comité sale mejor que cada
+  estrategia sola, pero eso no dice nada de un mercado real: compruébalo con tus activos en el
+  Walk-Forward. Más estrategias = más grados de libertad = más riesgo de sobreajuste.
+- **Las alertas al cierre de vela** solo funcionan con la pestaña abierta (el navegador ralentiza
+  los temporizadores en segundo plano). Las velas de Yahoo pueden llegar unos minutos tarde.
+- **El buscador depende de Yahoo y Binance** para lo que no está en el diccionario local; sin red
+  o sin proxy solo verás los resultados locales.
 - **Un buen backtest no garantiza resultados futuros.** El siguiente paso es un forward test en demo.
 
 ## Estructura
@@ -338,6 +436,11 @@ CAE-terminal/
 ├── css/style.css
 ├── js/
 │   ├── app.js               interfaz, gráficos, CSV, ajustes
+│   ├── strategies.js        comité: Trend, MeanRev, Squeeze, votos y meta-decisor por régimen
+│   ├── symbols.js           buscador universal: diccionario, TradingView, Yahoo Search, Binance
+│   ├── ui-search.js         caja de búsqueda con autocompletado
+│   ├── ui-decision.js       panel «¿Qué hago ahora?», plan, alertas al cierre de vela
+│   ├── ui-committee.js      tabla y curvas Comité vs estrategias (pestaña Backtest)
 │   ├── ui-validation.js     paneles MAE/MFE, comparación de salidas y Walk-Forward
 │   ├── ui-scanner.js        pestaña Escáner
 │   ├── ui-exec.js           pestaña Ejecución T212 (conexión, ticket, kill switch, registro)
@@ -357,9 +460,9 @@ CAE-terminal/
 │   └── vendor/              copia local de Lightweight Charts v4.2.3 (respaldo del CDN) + licencia
 ├── tests/
 │   ├── index.html           pruebas de paridad y no repintado EN EL NAVEGADOR
-│   ├── parity-lib.mjs · parity.test.mjs · data.test.mjs · exec.test.mjs   (Node: npm test)
+│   ├── parity-lib.mjs · parity.test.mjs · data.test.mjs · exec.test.mjs · v3.test.mjs   (Node: npm test)
 │   └── fixtures/parity.json resultados de referencia generados con Python
-├── tools/cloudflare-worker.js   proxy de datos + puente seguro a Trading 212 (Demo y Real)
+├── tools/cloudflare-worker.js   proxy de datos + buscador /search + puente seguro a Trading 212
 └── dev/                     solo desarrollo: referencia Python y generadores (la web no los usa)
 ```
 

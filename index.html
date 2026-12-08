@@ -19,14 +19,16 @@
   <header class="topbar">
     <div class="brand"><span class="brand-mark">◆</span><span class="brand-name">CAE</span><span class="brand-sub">Terminal</span></div>
     <div class="controls">
-      <label class="field">
-        <span class="field-label">Activo</span>
-        <select id="asset"></select>
-      </label>
-      <label class="field hidden" id="customWrap">
-        <span class="field-label">Ticker</span>
-        <input id="customTicker" type="text" placeholder="TSLA · EURGBP=X · binance:SOLUSDT" spellcheck="false">
-      </label>
+      <div class="field sym-field">
+        <span class="field-label">Activo <span id="symBadge" class="sym-badge"></span></span>
+        <div class="sym-search">
+          <input id="symSearch" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-controls="symList" aria-autocomplete="list"
+                 placeholder="🔍 S&amp;P 500, IBEX, BBVA, Nvidia, Oro, EUR/USD, BTC…" title="Busca cualquier acción, índice, divisa, materia prima o cripto. Acepta tickers de TradingView (BME:BBVA, BINANCE:BTCUSDT).">
+          <div id="symList" class="sym-list hidden" role="listbox"></div>
+        </div>
+        <select id="asset" hidden></select>
+        <input id="customTicker" type="hidden">
+      </div>
       <div class="field">
         <span class="field-label">Temporalidad</span>
         <div class="seg" id="tfSeg">
@@ -66,8 +68,11 @@
         </div>
         <div class="chart-wrap sub-wrap"><div id="scoreChart" class="chart"></div></div>
       </div>
-      <aside id="hud" class="hud">
-        <div class="hud-empty">Elige un activo y pulsa <b>Ejecutar</b>.</div>
+      <aside class="side-col">
+        <div id="decision" class="decision hidden"></div>
+        <div id="hud" class="hud">
+          <div class="hud-empty">Elige un activo y pulsa <b>Ejecutar</b>.</div>
+        </div>
       </aside>
     </section>
 
@@ -94,6 +99,14 @@
               <div><h4>Distribución del drawdown máximo (%)</h4><div id="mcHist" class="svg-box"></div></div>
               <div><h4>Abanico de trayectorias (P5 · P50 · P95) vs real</h4><div id="mcFan" class="svg-box"></div></div>
             </div>
+          </div>
+        </div>
+
+        <div class="panel" id="comPanel">
+          <div class="panel-head"><h3>Comité de estrategias · ¿mejora el consenso a cada estrategia sola?</h3><span class="muted small" id="comInfo"></span></div>
+          <div class="com-grid">
+            <div><table id="comTable" class="tbl"></table><ul id="comNotes" class="notes"></ul></div>
+            <div><h4>Curvas de capital (% sobre el capital inicial, mismas velas y costes)</h4><div id="comCurves" class="svg-box"></div></div>
           </div>
         </div>
 
@@ -289,7 +302,7 @@
       <h3>Parámetros</h3>
       <button id="drawerClose" class="btn-icon" title="Cerrar">✕</button>
     </div>
-    <p class="drawer-note">Valores por defecto = los del indicador original. Son convenciones y números de Fibonacci, <b>no optimizados</b>. Cambiarlos para mejorar el backtest es sobreajuste: cada cambio cuenta como una prueba más.</p>
+    <p class="drawer-note">Valores por defecto = los del indicador original (y, para el comité, longitudes clásicas: Donchian 55/20, Z ±2, squeeze de 6 velas). Son convenciones, <b>no optimizados</b>. Cambiarlos para mejorar el backtest es sobreajuste: cada cambio cuenta como una prueba más.</p>
     <form id="settingsForm"></form>
     <div class="drawer-cache">
       <span id="cacheInfo" class="muted small"></span>

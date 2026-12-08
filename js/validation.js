@@ -13,6 +13,7 @@
 // ═════════════════════════════════════════════════════════════════════════════
 import { computeCore, finalizeSignals, simulate, makeParams, EXIT_MODES } from './engine.js';
 import { tradeStats, equityStats, fmean } from './metrics.js';
+import { decide, makeEnsParams } from './strategies.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const SHORT_EXIT = { [EXIT_MODES[0]]: 'Clásico', [EXIT_MODES[1]]: 'Híbrido', [EXIT_MODES[2]]: 'Trailing' };
@@ -84,6 +85,7 @@ export async function walkForward(data, params, htf, opts = {}, onProgress = () 
   if (L < 60) throw new Error(`Historia insuficiente para ${folds} ventanas: hacen falta más velas (cada ventana de prueba tendría ${L}).`);
 
   const base = makeParams(params);
+  const ens = makeEnsParams(params);   // modo de decisión (comité o solo CAE), fijo en todos los candidatos
   const cands = buildCandidates(base, opts.grid);
   onProgress(`Walk-Forward · indicadores (una sola vez)…`, 0);
   await tick();
@@ -92,7 +94,7 @@ export async function walkForward(data, params, htf, opts = {}, onProgress = () 
   for (let k = 0; k < cands.length; k++) {
     const c = cands[k];
     const p = makeParams({ ...base, min_score: c.min_score, exit_mode: c.exit_mode, thr_adapt: c.thr_adapt });
-    const S = finalizeSignals(core, data, p, htf);
+    const { Sd: S } = decide(data, finalizeSignals(core, data, p, htf), p, ens);
     const sim = simulate(data, S, p, opts.comm ?? 0, opts.slip ?? 0);
     runs.push({ ...c, trades: sim.trades });
     onProgress(`Walk-Forward · candidato ${k + 1}/${cands.length} (${c.label})`, (k + 1) / cands.length);

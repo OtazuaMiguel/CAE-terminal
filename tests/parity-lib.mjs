@@ -7,6 +7,7 @@ import { computeSignals, simulate, hudSnapshot, makeParams } from '../js/engine.
 import * as M from '../js/metrics.js';
 import { decodeDemo, resample, sliceCandles } from '../js/candles.js';
 import { DEMO_RAW } from '../js/demo-data.js';
+import { computeEnsemble, decisionSignals, ensembleSeries, makeEnsParams, strategySignals, STRATS } from '../js/strategies.js';
 
 const ANNUAL = { crypto: 365, forex: 260, commodity: 252, index: 252, stock: 252 };
 const COSTS = { crypto: [0.05, 0.02], forex: [0.0, 0.006], stock: [0.01, 0.02] };
@@ -243,6 +244,60 @@ export function runNoRepaint(log) {
       const ok = bad.length === 0;
       if (!ok) failures++;
       log(`${ok ? '✓' : '✗'} corte en la vela ${cut} de ${n}: ${keys.length} series y ${closedBefore.length} operaciones cerradas idénticas al cálculo completo`, ok);
+      for (const b of bad) log(`    repinta: ${b}`, false);
+    }
+  }
+  failures += runNoRepaintEnsemble(log, full, cuts);
+  return failures;
+}
+
+/**
+ * NO REPINTADO del COMITÉ: gatillos, votos, confianzas y stops de las 4 estrategias, la decisión
+ * final, y las operaciones simuladas (del comité y de cada estrategia aislada) con historial truncado.
+ */
+function runNoRepaintEnsemble(log, full, cuts) {
+  const n = full.t.length;
+  const configs = [
+    ['COMITÉ · parámetros por defecto (2 votos, peso 1.5)', {}, {}],
+    ['COMITÉ · consenso laxo (1 voto) + Invest + sesiones', { account_mode: 'Invest (solo largos, sin apalancamiento)', sess_block: '21-23' },
+      { ens_min_votes: 1, ens_min_weight: 0.5, ens_min_conf: 40, ens_window: 5, don_len: 20, sqz_bars: 3, mr_z: 1.6 }],
+  ];
+  let failures = 0;
+  for (const [label, params, eparams] of configs) {
+    const p = makeParams(params);
+    const e = makeEnsParams(eparams);
+    const Sf = computeSignals(full, p, '4H');
+    const Ef = computeEnsemble(full, Sf, p, e);
+    const serF = ensembleSeries(Ef);
+    const sims = (S, E, data) => [['Comité', decisionSignals(S, E)], ...STRATS.map((x) => [x.name, strategySignals(S, E, x.k)])]
+      .map(([nm, sig]) => [nm, simulate(data, sig, p, 0.05, 0.02)]);
+    const simF = sims(Sf, Ef, full);
+    const nTrig = STRATS.map((x) => `${x.name} ${Ef.strat[x.k].trig.reduce((a, b) => a + (b !== 0), 0)}`).join(' · ');
+    log(`· ${label} — gatillos: ${nTrig} · entradas del comité: ${simF[0][1].trades.length}`, true);
+    for (const cut of cuts) {
+      const part = sliceCandles(full, 0, cut);
+      const S = computeSignals(part, p, '4H');
+      const E = computeEnsemble(part, S, p, e);
+      const ser = ensembleSeries(E);
+      const bad = [];
+      for (const k of Object.keys(serF)) {
+        const a = ser[k], b = serF[k];
+        for (let i = 0; i < cut; i++) {
+          const x = Number(a[i]), y = Number(b[i]);
+          if (!(x === y || (x !== x && y !== y))) { bad.push(`${k}[${i}]`); break; }
+        }
+      }
+      const simP = sims(S, E, part);
+      let nClosed = 0;
+      for (let j = 0; j < simF.length; j++) {
+        const closed = simF[j][1].trades.filter((t) => t.exit_bar < cut);
+        nClosed += closed.length;
+        const d = diff(simP[j][1].trades.slice(0, closed.length), norm(closed), `trades ${simF[j][0]}`);
+        if (d.length) bad.push(...d.slice(0, 2));
+      }
+      const ok = bad.length === 0;
+      if (!ok) failures++;
+      log(`${ok ? '✓' : '✗'} corte en la vela ${cut}: ${Object.keys(serF).length} series del comité y ${nClosed} operaciones cerradas (comité + 4 estrategias) idénticas`, ok);
       for (const b of bad) log(`    repinta: ${b}`, false);
     }
   }

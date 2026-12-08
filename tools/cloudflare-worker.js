@@ -1,9 +1,11 @@
 // ═════════════════════════════════════════════════════════════════════════════
 // Worker PERSONAL de CAE Terminal · Cloudflare Workers (plan gratuito: 100 000 peticiones/día)
 //
-// Hace dos cosas:
+// Hace tres cosas:
 //   1) PROXY DE DATOS (GET /?url=...): Yahoo Finance, Stooq, Twelve Data y Binance, que no permiten
 //      que tu web en GitHub Pages les pida datos directamente (CORS).
+//   1b) BUSCADOR UNIVERSAL (GET /search?q=...): consulta Yahoo Finance Search y devuelve una lista
+//      reducida (símbolo, nombre, mercado, tipo) para el autocompletado de la web. Novedad v3.1.
 //   2) PUENTE SEGURO A TRADING 212 (/t212/demo/... y /t212/live/...): la API de Trading 212 tampoco
 //      admite llamadas desde una web. El Worker solo reenvía una LISTA CERRADA de rutas (cuenta,
 //      cartera, órdenes, instrumentos), solo desde tus orígenes, y bloquea la cuenta REAL salvo
@@ -85,9 +87,41 @@ export default {
         ? 'Configura ALLOWED_ORIGINS en el Worker (tu https://TU-USUARIO.github.io) para usar Trading 212.'
         : 'Origen no permitido' }, 403, cors);
     }
+    if (url.pathname === '/search' || url.pathname === '/search/') return search(request, url, cors);
     return isT212 ? t212(request, env, url, cors) : dataProxy(request, url, cors);
   },
 };
+
+// Buscador: /search?q=nvidia → { quotes: [{ symbol, shortname, longname, exchange, exchDisp, quoteType, typeDisp }] }
+const SEARCH_TYPES = new Set(['EQUITY', 'ETF', 'INDEX', 'CURRENCY', 'CRYPTOCURRENCY', 'FUTURE', 'MUTUALFUND']);
+async function search(request, url, cors) {
+  if (request.method !== 'GET') return new Response('Solo GET', { status: 405, headers: cors });
+  const q = (url.searchParams.get('q') || '').trim();
+  if (!q || q.length > 64 || /[\u0000-\u001f]/.test(q)) return json({ error: 'Parámetro q vacío o demasiado largo (máx. 64)' }, 400, cors);
+  const target = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=12&newsCount=0&listsCount=0&enableFuzzyQuery=true`;
+  const cache = caches.default;
+  const cacheKey = new Request(`https://cae-search.local/?q=${encodeURIComponent(q.toLowerCase())}`, { method: 'GET' });
+  let body = null;
+  const hit = await cache.match(cacheKey);
+  if (hit) body = await hit.text();
+  else {
+    let upstream;
+    for (const host of ['query1', 'query2']) {
+      upstream = await fetch(target.replace('query1', host), { headers: { 'User-Agent': 'Mozilla/5.0 (CAE Terminal personal proxy)', Accept: 'application/json' } });
+      if (upstream.ok) break;
+    }
+    if (!upstream.ok) return json({ error: `Yahoo respondió HTTP ${upstream.status}` }, 502, cors);
+    let js;
+    try { js = await upstream.json(); } catch { return json({ error: 'Respuesta de Yahoo no válida' }, 502, cors); }
+    const quotes = (Array.isArray(js.quotes) ? js.quotes : [])
+      .filter((x) => x && x.symbol && SEARCH_TYPES.has(String(x.quoteType || '').toUpperCase()))
+      .slice(0, 12)
+      .map((x) => ({ symbol: x.symbol, shortname: x.shortname || null, longname: x.longname || null, exchange: x.exchange || null, exchDisp: x.exchDisp || null, quoteType: x.quoteType, typeDisp: x.typeDisp || null }));
+    body = JSON.stringify({ quotes });
+    await cache.put(cacheKey, new Response(body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' } }));
+  }
+  return new Response(body, { status: 200, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=600' } });
+}
 
 async function dataProxy(request, url, cors) {
   if (request.method !== 'GET') return new Response('Solo GET', { status: 405, headers: cors });

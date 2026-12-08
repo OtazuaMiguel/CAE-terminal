@@ -89,21 +89,31 @@ function statusClass(r) {
   if (r.status === 'SEÑAL VENTA') return 'sig-s';
   if (r.status === 'EN LARGO') return 'pos-l';
   if (r.status === 'EN CORTO') return 'pos-s';
-  if (r.status.startsWith('ARMADO')) return 'armed';
+  if (r.status.startsWith('ARMADO') || r.status.startsWith('OBSERVACIÓN')) return 'armed';
   if (r.status.startsWith('BLOQUEADO')) return 'blocked';
   return 'neutral';
 }
 
+function committeeCell(c, esc) {
+  if (!c) return '<span class="muted small">solo CAE</span>';
+  const dots = c.votes.map((v) => {
+    const col = v.vote === 1 ? '#26a69a' : v.vote === -1 ? '#ef5350' : '#3a4252';
+    const t = `${v.name}: ${v.vote === 1 ? 'compra' : v.vote === -1 ? 'venta' : 'neutral'}${v.vote ? ' ' + v.conf + '%' : ''}`;
+    return `<i class="vdot" style="background:${col}" title="${esc(t)}"></i>`;
+  }).join('');
+  return `${dots} <span class="small muted">${c.n_long}▲ ${c.n_short}▼${c.blocked ? ' · bloq.' : ''}</span>`;
+}
+
 function renderTable() {
   const { $, fmt, escapeHtml } = ctx;
-  const head = `<thead><tr><th>Activo</th><th>Estado</th><th data-sort="best">Score ▲ / umbral</th><th>Score ▼ / umbral</th><th data-sort="gap">Distancia al umbral</th><th>Régimen</th><th>HTF</th><th>ATR%</th><th>Último cierre</th><th>Vela (UTC)</th><th></th></tr></thead>`;
+  const head = `<thead><tr><th>Activo</th><th>Estado</th><th title="Votos vivos de CAE · Trend · MeanRev · Squeeze">Comité</th><th data-sort="best">Score ▲ / umbral</th><th>Score ▼ / umbral</th><th data-sort="gap">Distancia al umbral</th><th>Régimen</th><th>HTF</th><th>ATR%</th><th>Último cierre</th><th>Vela (UTC)</th><th></th></tr></thead>`;
   if (!S.rows.length) {
-    $('#scanTable').innerHTML = head + `<tbody><tr><td colspan="11" class="muted" style="text-align:center;padding:30px">${S.running ? 'Descargando y analizando…' : 'Pulsa <b>Escanear</b>.'}</td></tr></tbody>`;
+    $('#scanTable').innerHTML = head + `<tbody><tr><td colspan="12" class="muted" style="text-align:center;padding:30px">${S.running ? 'Descargando y analizando…' : 'Pulsa <b>Escanear</b>.'}</td></tr></tbody>`;
     return;
   }
   const rows = sortRows(S.rows, S.sort);
   const body = rows.map((r) => {
-    if (r.error) return `<tr data-key="${escapeHtml(r.key)}"><td class="txt">${escapeHtml(r.name)}</td><td><span class="st err">SIN DATOS</span></td><td colspan="9" class="txt muted" title="${escapeHtml(r.error)}">${escapeHtml(r.error.slice(0, 140))}</td></tr>`;
+    if (r.error) return `<tr data-key="${escapeHtml(r.key)}"><td class="txt">${escapeHtml(r.name)}</td><td><span class="st err">SIN DATOS</span></td><td colspan="10" class="txt muted" title="${escapeHtml(r.error)}">${escapeHtml(r.error.slice(0, 140))}</td></tr>`;
     const sc = (s, t, col) => `<span style="color:${s >= t ? col : 'inherit'}">${Math.round(s)}</span> <span class="muted">/ ${Math.round(t)}</span>`;
     const g = r.gap;
     const w = Math.max(0, Math.min(100, (g + 30) / 30 * 100));
@@ -112,6 +122,7 @@ function renderTable() {
     return `<tr data-key="${escapeHtml(r.key)}">
       <td class="txt"><b>${escapeHtml(r.name)}</b> <span class="muted small">${escapeHtml(r.symbol || '')}</span></td>
       <td class="txt"><span class="st ${statusClass(r)}">${r.status}</span></td>
+      <td class="txt">${committeeCell(r.committee, escapeHtml)}</td>
       <td>${sc(r.score_long, r.thr_long, '#26a69a')}</td><td>${sc(r.score_short, r.thr_short, '#ef5350')}</td>
       <td>${g >= 0 ? '+' : ''}${Math.round(g)} <span class="gapbar"><i style="width:${w}%;background:${gcol}"></i></span></td>
       <td class="txt">${r.regime_text}</td><td>${htf}</td><td>${fmt.num(r.atr_pct, 2)}%</td>

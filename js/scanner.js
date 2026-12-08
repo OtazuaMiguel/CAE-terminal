@@ -6,6 +6,7 @@
 import { ASSETS_BY_KEY, COST_PROFILES, TIMEFRAMES, customAsset } from './config.js';
 import { computeSignals, simulate, makeParams, isInvest, REGIME_TEXT } from './engine.js';
 import { getOhlcv } from './data.js';
+import { committeeSnapshot, decide, isCommittee } from './strategies.js';
 
 export const DEFAULT_WATCHLIST = 'BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT, EURUSD, GBPUSD, USDJPY, GOLD, SPX, NDX, SPY, QQQ, AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA';
 
@@ -49,7 +50,8 @@ export function costsFor(asset, p) {
 export function analyzeLight(data, asset, tf, params) {
   const p = makeParams(params);
   const htf = TIMEFRAMES[tf].htf;
-  const S = computeSignals(data, p, htf);
+  const S0 = computeSignals(data, p, htf);
+  const { E, Sd: S } = decide(data, S0, p, params);
   const { comm, slip } = costsFor(asset, p);
   const sim = simulate(data, S, p, comm, slip);
   const n = data.c.length;
@@ -69,14 +71,19 @@ export function analyzeLight(data, asset, tf, params) {
   const tradeable = reg === 1 || reg === -1 || reg === 0;
   const armedL = canL && tradeable && reg !== -1 && gateL && sl >= tl - 10;
   const armedS = canS && tradeable && reg !== 1 && gateS && ss >= ts - 10;
+  const snap = committeeSnapshot(E, S0, i);
+  const comMode = isCommittee(E.e);
+  const watchL = comMode && canL && tradeable && snap.n_long >= 1 && snap.n_short === 0;
+  const watchS = comMode && canS && tradeable && snap.n_short >= 1 && snap.n_long === 0;
   let status, rank;
   if (entryNow) { status = entryNow.dir === 1 ? 'SEÑAL COMPRA' : 'SEÑAL VENTA'; rank = 4; }
   else if (sim.open_trade) { status = sim.open_trade.dir === 1 ? 'EN LARGO' : 'EN CORTO'; rank = 3; }
+  else if (watchL || watchS) { status = watchL ? 'OBSERVACIÓN ▲' : 'OBSERVACIÓN ▼'; rank = 2; }
   else if (armedL || armedS) { status = armedL && (!armedS || sl - tl >= ss - ts) ? 'ARMADO ▲' : 'ARMADO ▼'; rank = 2; }
   else if (reg >= 2) { status = reg === 3 ? 'BLOQUEADO · vol.' : 'BLOQUEADO · trans.'; rank = 0; }
   else { status = 'NEUTRAL'; rank = 1; }
   return {
-    p, S, sim, comm, slip,
+    p, S, S0, E, snap, sim, comm, slip,
     row: {
       key: asset.key, name: asset.name, cls: asset.cls, symbol: asset.symbol, tf,
       time: lastT, close: data.c[i], bars: n,
@@ -89,6 +96,8 @@ export function analyzeLight(data, asset, tf, params) {
       open_trade: sim.open_trade ? { dir: sim.open_trade.dir, entry_time: sim.open_trade.entry_time, sl: sim.open_trade.current_sl, bars: sim.open_trade.bars } : null,
       last_event: entryEv ? entryEv.type : null,
       atr_pct: S.atr_pct[i],
+      committee: comMode ? { n_long: snap.n_long, n_short: snap.n_short, blocked: snap.blocked,
+        votes: snap.rows.map((r) => ({ name: r.name, vote: r.vote, conf: r.conf })) } : null,
     },
   };
 }

@@ -5,6 +5,10 @@
    ════════════════════════════════════════════════════════════════════════ */
 import { ASSETS, ASSETS_BY_KEY, COST_PROFILES, TIMEFRAMES, YEARS_DEFAULT, customAsset } from './config.js';
 import { DEFAULT_PARAMS, ACCOUNT_MODES, EXIT_MODES } from './engine.js';
+import { DECISION_MODES, ENS_DEFAULTS } from './strategies.js';
+import { initSearch, customFromTicker, refreshDisplay as refreshSearchDisplay } from './ui-search.js';
+import { initDecision, renderDecision } from './ui-decision.js';
+import { renderCommittee } from './ui-committee.js';
 import { runAnalysis } from './analysis.js';
 import { getOhlcv, cacheGet, cachePut, cacheClear, cacheInfo } from './data.js';
 import { parseCSV, adaptToTimeframe, fmtStep, medianStep } from './candles.js';
@@ -14,7 +18,7 @@ import { initExec, openTicket } from './ui-exec.js';
 
 const $ = (sel) => document.querySelector(sel);
 const LC = window.LightweightCharts;
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '3.1.0';
 
 const COLORS = {
   up: '#26a69a', down: '#ef5350', blue: '#3d7bfd', accent: '#f0b429', gray: '#787b86',
@@ -31,6 +35,20 @@ const PARAM_SCHEMA = [
     { k: 'direction', label: 'Dirección', type: 'select', options: ['Ambas', 'Solo largos', 'Solo cortos'] },
     { k: 'mode', label: 'Familia de setups', type: 'select', options: ['Adaptativo', 'Solo tendencia', 'Solo reversión'] },
     { k: 'min_score', label: 'Puntuación mínima', type: 'number', step: 5, min: 50, max: 100 },
+  ] },
+  { group: 'Comité de decisión (4 estrategias)', fields: [
+    { k: 'decision', label: 'Quién decide', type: 'select', options: DECISION_MODES, hint: 'Comité = CAE + Trend (Donchian/KAMA) + MeanRev (Z-score) + Squeeze votan y un meta-decisor pondera según el régimen. Solo CAE = el motor original.' },
+    { k: 'ens_min_votes', label: 'Estrategias a favor (mín.)', type: 'number', step: 1, min: 1, max: 4 },
+    { k: 'ens_min_weight', label: 'Peso a favor mínimo', type: 'number', step: 0.25, min: 0, hint: 'Suma de pesos de las estrategias a favor. En TENDENCIA pesan CAE 1 · Trend 1 · Squeeze 0,75 · MeanRev 0,25; en RANGO MeanRev 1 · CAE 0,75 · Squeeze 0,75 · Trend 0,25.' },
+    { k: 'ens_min_conf', label: 'Confianza ponderada mín. (%)', type: 'number', step: 5, min: 0, max: 100 },
+    { k: 'ens_strong_opp', label: 'Veto: voto contrario ≥ (%)', type: 'number', step: 5, min: 0, max: 100, hint: 'Si una estrategia vota en contra con esta confianza o más, no se entra.' },
+    { k: 'ens_window', label: 'Vida de un voto (velas)', type: 'number', step: 1, min: 1, hint: 'Velas que un gatillo sigue contando como voto. La entrada exige además un gatillo NUEVO en la vela actual.' },
+    { k: 'don_len', label: 'Trend: canal Donchian (velas)', type: 'number', step: 1, min: 5 },
+    { k: 'don_exit', label: 'Trend: canal del stop (velas)', type: 'number', step: 1, min: 3 },
+    { k: 'mr_z', label: 'MeanRev: Z-score mínimo', type: 'number', step: 0.1, min: 0.5 },
+    { k: 'mr_div_look', label: 'MeanRev: ventana divergencia', type: 'number', step: 1, min: 9 },
+    { k: 'sqz_bars', label: 'Squeeze: velas en compresión', type: 'number', step: 1, min: 1 },
+    { k: 'sqz_rvol', label: 'Squeeze: volumen relativo mín.', type: 'number', step: 0.1, min: 0 },
   ] },
   { group: 'Modo de cuenta y salidas', fields: [
     { k: 'account_mode', label: 'Modo de cuenta', type: 'select', options: ACCOUNT_MODES, hint: 'Invest = Trading 212 Invest/ISA (lo único que se opera por API): solo largos, sin apalancamiento, 0 % de comisión + 0,15 % de cambio de divisa.' },
@@ -137,7 +155,7 @@ function alertBar(msg, kind = 'warn') {
 function clearAlerts() { $('#alerts').innerHTML = ''; }
 
 // ═════════════════════════ Ajustes ═════════════════════════
-function defaultSettings() { return { ...state.config.default_params, ...RUN_DEFAULTS }; }
+function defaultSettings() { return { ...state.config.default_params, ...ENS_DEFAULTS, ...RUN_DEFAULTS }; }
 function loadSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch (e) { saved = {}; }
@@ -232,12 +250,12 @@ function buildAssetSelect() {
 function currentAssetMeta() {
   const key = $('#asset').value;
   if (key === 'CUSTOM') {
-    try { return customAsset($('#customTicker').value || 'X'); } catch { return { key, cls: 'stock' }; }
+    try { return customFromTicker($('#customTicker').value || 'X'); } catch { return { key, cls: 'stock' }; }
   }
   if (key === 'CSV') return state.csv ? state.csv.asset : null;
   return ASSETS_BY_KEY[key];
 }
-function toggleCustom() { $('#customWrap').classList.toggle('hidden', $('#asset').value !== 'CUSTOM'); }
+function toggleCustom() { refreshSearchDisplay(); }
 
 // ═════════════════════════ Gráficos ═════════════════════════
 function chartOptions(extra = {}) {
@@ -723,13 +741,15 @@ function fitBtCharts() {
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 function setLoading(txt) { $('#loadingText').textContent = txt; setStatus(txt); }
 
-async function run() {
+async function run(opts) {
+  const quiet = !!(opts && opts.quiet === true);   // refresco automático al cierre de vela (panel de decisión)
+  if (state.running) return;
   const assetKey = $('#asset').value;
   const custom = $('#customTicker').value.trim();
-  clearAlerts();
+  if (!quiet) clearAlerts();
   let asset;
   try {
-    if (assetKey === 'CUSTOM') asset = customAsset(custom);
+    if (assetKey === 'CUSTOM') asset = customFromTicker(custom);
     else if (assetKey === 'CSV') {
       if (!state.csv) throw new Error('Primero sube un archivo CSV con el botón 📂 Subir CSV.');
       asset = state.csv.asset;
@@ -742,8 +762,9 @@ async function run() {
   const st = state.settings;
   const years = Number(st.years) || YEARS_DEFAULT[state.tf];
 
-  $('#loading').classList.remove('hidden');
+  if (!quiet) $('#loading').classList.remove('hidden');
   $('#runBtn').disabled = true;
+  state.running = true;
   const t0 = performance.now();
   try {
     let data, source, warnings = [];
@@ -756,7 +777,18 @@ async function run() {
       warnings = [...state.csv.warnings, ...r.warnings];
     } else {
       setLoading('Cargando datos…');
-      const r = await getOhlcv(asset, state.tf, { years, ...getDataSettings() }, setLoading);
+      let r;
+      try {
+        r = await getOhlcv(asset, state.tf, { years, ...getDataSettings() }, setLoading);
+      } catch (e) {
+        // Sin velas intradía (fondos, algunos índices o mercados pequeños en Yahoo): se prueba en diario
+        if (state.tf === '1D' || asset.source === 'binance' || asset.source === 'demo') throw e;
+        setLoading(`Sin velas ${state.tf} para ${asset.name}: probando en 1D…`);
+        r = await getOhlcv(asset, '1D', { years: YEARS_DEFAULT['1D'], ...getDataSettings() }, setLoading);
+        const prev = state.tf;
+        setTf('1D');
+        r.warnings = [`${asset.name} (${asset.market || asset.symbol}) no tiene velas de ${prev} disponibles en las fuentes gratuitas (Yahoo Finance solo publica intradía de los últimos 730 días y no para fondos ni algunos mercados). Se muestra en 1D, la temporalidad que este mercado sí admite.`, ...r.warnings];
+      }
       ({ data, source } = r);
       warnings = r.warnings;
     }
@@ -771,17 +803,20 @@ async function run() {
     renderHUD(js);
     renderBacktest(js);
     renderValidation(js);
-    (js.meta.warnings || []).forEach((w) => alertBar(w, w.startsWith('DATOS SIMULADOS') ? 'error' : 'warn'));
+    renderCommittee(js, uiCtx);
+    renderDecision(js, { quiet });
+    if (!quiet) (js.meta.warnings || []).forEach((w) => alertBar(w, w.startsWith('DATOS SIMULADOS') ? 'error' : 'warn'));
     const m = js.meta;
     $('#srcInfo').textContent = `${m.source} · ${m.bars.toLocaleString('es-ES')} velas · ${fmt.date(m.start, false)} → ${fmt.date(m.end, false)}`;
     setStatus(`Listo · ${m.asset} ${m.tf} · motor ${m.elapsed_ms} ms · total ${Math.round(performance.now() - t0)} ms · todo calculado en tu navegador`);
   } catch (e) {
     console.error(e);
-    alertBar(escapeHtml(e.message || String(e)).replace(/\n/g, '<br>'), 'error');
-    setStatus('Error.');
+    if (!quiet) alertBar(escapeHtml(e.message || String(e)).replace(/\n/g, '<br>'), 'error');
+    setStatus(quiet ? `Refresco automático fallido: ${String(e.message || e).split('\n')[0]}` : 'Error.');
   } finally {
     $('#loading').classList.add('hidden');
     $('#runBtn').disabled = false;
+    state.running = false;
   }
 }
 
@@ -886,9 +921,15 @@ async function init() {
   initScanner(uiCtx);
   initExec(uiCtx);
 
-  $('#asset').onchange = () => { toggleCustom(); updateCostPlaceholders(); };
-  $('#customTicker').addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
-  $('#customTicker').addEventListener('input', updateCostPlaceholders);
+  initSearch({ ...uiCtx, onPick: (a) => {
+    updateCostPlaceholders();
+    if (a && a.tfs && !a.tfs.includes(state.tf)) {
+      alertBar(escapeHtml(`${a.name} (${a.market || a.symbol}) solo tiene velas ${a.tfs.join(', ')} en Yahoo Finance: se cambia a ${a.tfs[a.tfs.length - 1]}.`), 'warn');
+      setTf(a.tfs[a.tfs.length - 1]);
+    }
+    run();
+  } });
+  initDecision({ ...uiCtx, rerun: (opts) => run(opts) });
   document.querySelectorAll('#tfSeg button').forEach((b) => (b.onclick = () => setTf(b.dataset.tf)));
   document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => switchTab(b.dataset.tab)));
   $('#runBtn').onclick = run;

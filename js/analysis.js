@@ -3,6 +3,7 @@
 import { ANNUALIZATION, COST_PROFILES, TIMEFRAMES } from './config.js';
 import { computeSignals, hudSnapshot, isInvest, makeParams, REGIME_TEXT, simulate } from './engine.js';
 import { excursionStats, exitComparison } from './validation.js';
+import { committeeSnapshot, decide, isCommittee, REGIME_WEIGHTS, STRATS, strategySignals, decisionSignals } from './strategies.js';
 import { nanMedian } from './indicators.js';
 import * as M from './metrics.js';
 
@@ -69,7 +70,9 @@ export function runAnalysis(data, asset, opts) {
   const slippage = p.slippage_pct === null ? prof.slippage_pct : p.slippage_pct;
   const htf = TIMEFRAMES[tf].htf;
 
-  const S = computeSignals(data, p, htf);
+  const S0 = computeSignals(data, p, htf);
+  const { E, Sd: S } = decide(data, S0, p, opts.params);
+  const committee = isCommittee(E.e);
   const sim = simulate(data, S, p, commission, slippage);
 
   const times = data.t;
@@ -85,6 +88,36 @@ export function runAnalysis(data, asset, opts) {
   const annDays = ANNUALIZATION[asset.cls] || 252;
   const excursion = excursionStats(trades, p);
   const exitCmp = opts.skipExtras ? null : exitComparison(data, S, p, commission, slippage, annDays);
+
+  // Comité: tabla y curvas de cada estrategia aislada y del comité (mismo simulador, mismos costes)
+  const annD = ANNUALIZATION[asset.cls] || 252;
+  const step = Math.max(1, Math.ceil(n / 700));
+  const pick = (eq) => { const o = []; for (let i = 0; i < n; i += step) o.push(eq[i]); if ((n - 1) % step) o.push(eq[n - 1]); return o; };
+  const curveT = pick(times);
+  const rowOf = (name, long, sm, k) => {
+    const st = M.tradeStats(sm.trades);
+    const es = M.equityStats(times, sm.equity, close, p.equity, annD, sm.in_pos);
+    return {
+      k, name, long, n: st.n || 0, win: st.win_rate ?? null, pf: st.profit_factor ?? null, exp: st.expectancy_r ?? null,
+      ret: es.total_return_pct, max_dd: es.max_dd_pct, sharpe: es.sharpe,
+      longs: sm.trades.filter((t) => t.dir === 1).length, shorts: sm.trades.filter((t) => t.dir === -1).length,
+      curve: arr(pick(sm.equity).map((v) => (v / p.equity - 1) * 100), 2),
+    };
+  };
+  const simCae = committee ? simulate(data, S0, p, commission, slippage) : sim;
+  const simCom = committee ? sim : simulate(data, decisionSignals(S0, { ...E, e: { ...E.e, decision: 'Comité (4 estrategias)' } }), p, commission, slippage);
+  const cmpRows = [rowOf('COMITÉ', 'Meta-decisor ponderado por régimen', simCom, 'committee')];
+  for (const x of STRATS) cmpRows.push(rowOf(x.name, x.long, x.k === 'cae' ? simCae : simulate(data, strategySignals(S0, E, x.k), p, commission, slippage), x.k));
+  const snap = committeeSnapshot(E, S0, n - 1);
+  const voteMarks = [];   // gatillos de cada estrategia (últimas 400 velas) para el gráfico
+  for (let i = Math.max(0, n - 400); i < n; i++) {
+    for (const x of STRATS) { const tg = E.strat[x.k].trig[i]; if (tg) voteMarks.push({ t: times[i], k: x.k, dir: tg, conf: Math.round(E.strat[x.k].conf[i]) }); }
+  }
+  const committeePayload = {
+    mode: E.e.decision, active: committee, params: E.e, weights: REGIME_WEIGHTS,
+    snapshot: snap, table: cmpRows, curve_t: curveT, votes: voteMarks,
+    regime: S0.regime[n - 1], atr: S0.atr[n - 1],
+  };
 
   if (!S.vol_avail.some((x) => x)) {
     warnings.push('Este activo no publica volumen fiable: el pilar de Volumen se excluye y la puntuación se renormaliza.');
@@ -144,6 +177,7 @@ export function runAnalysis(data, asset, opts) {
     verdict: checks,
     excursion,
     exit_compare: exitCmp,
+    committee: committeePayload,
     params: p,
   };
   payload.meta.elapsed_ms = Math.round(performance.now() - t0);
